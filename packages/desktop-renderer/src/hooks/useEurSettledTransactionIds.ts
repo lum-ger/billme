@@ -22,7 +22,8 @@ export const useEurSettledTransactionIds = (enabled: boolean): ReadonlySet<strin
   if (!enabled) return ids;
   for (const result of results) {
     for (const item of result.data ?? []) {
-      if (item.sourceType === 'transaction' && (isNeutralEurKind(item.kind) || item.classification?.excluded)) ids.add(item.sourceId);
+      // Pro lists the bank_transactions mirror as sourceId; transactionId is the line the Bankabgleich shows.
+      if (item.sourceType === 'transaction' && (isNeutralEurKind(item.kind) || item.classification?.excluded)) ids.add(item.transactionId ?? item.sourceId);
     }
   }
   return ids;

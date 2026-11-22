@@ -340,6 +340,10 @@ describe('pro renderer client against the embedded backend', () => {
     assert.equal((await classify(contribution.sourceId, { kind: 'private-contribution' })).kind, 'private-contribution');
     assert.equal((await classify(withdrawal.sourceId, { kind: 'private-withdrawal' })).kind, 'private-withdrawal');
     assert.deepEqual([(await itemOf('Erstes Geld')).kind, (await itemOf('Privat')).kind], ['private-contribution', 'private-withdrawal']);
+    // The Bankabgleich lists the bank line by its own id; the EÜR item names it, so the settled line can be left out there.
+    const bankLine = (await api().transactions.list({ type: 'income', unlinkedOnly: true })).find((tx) => tx.purpose === `Erstes Geld ${tag}`)!;
+    assert.ok(bankLine, 'the Einlage is an unlinked income line in the Bankabgleich');
+    assert.equal((await itemOf('Erstes Geld')).transactionId, bankLine.id);
     const after = await api().eur.getReport({ taxYear: 2026 });
     assert.deepEqual(after.summary, before.summary, 'neither is income or expense');
     assert.equal(after.unclassifiedCount, before.unclassifiedCount - 2);
