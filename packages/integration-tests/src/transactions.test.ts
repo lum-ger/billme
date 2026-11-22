@@ -80,7 +80,7 @@ const QONTO_HEADER = 'Status;Abrechnungsdatum (UTC);Abrechnungstag (lokal);Datum
 const qontoLine = (o: { id?: string; status?: string; date: string; soll?: string; haben?: string; name?: string; ref?: string }) => {
   const settled = o.status === 'Ausstehend' ? '' : o.date;
   const amount = o.haben ?? o.soll!;
-  return `${o.status ?? 'Abgerechnet'};${settled};${settled};${o.date};${o.date};${amount};${o.soll ?? ''};${o.haben ?? ''};100,00;EUR;${amount};EUR;;${amount};;;;;Hauptkonto;DE43100101236482655755;${o.name ?? 'Lukas Merten'};DE66500105175458072995;Überweisen;;;;;"";true;false;${o.id ?? 'q-1'};${o.ref ?? 'Erstes Geld'};;Qonto;DE43100101236482655755;;`;
+  return `${o.status ?? 'Abgerechnet'};${settled};${settled};${o.date};${o.date};${amount};${o.soll ?? ''};${o.haben ?? ''};100,00;EUR;${amount};EUR;;${amount};;;;;Hauptkonto;DE02120300000000202051;${o.name ?? 'Max Muster'};DE89370400440532013000;Überweisen;;;;;"";true;false;${o.id ?? 'q-1'};${o.ref ?? 'Erstes Geld'};;Qonto;DE02120300000000202051;;`;
 };
 const money = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
 const unique = (label: string) => `${label} ${randomUUID().slice(0, 8)}`;
@@ -341,7 +341,7 @@ for (const product of PRODUCTS) describe(`transactions, banking and cash (${prod
         ['2026-11-13', -9.99, 'expense'],
       ], 'a value in Soll is money out even when the amount is unsigned');
       assert.equal(result.suggestedMapping.counterpartyIbanColumn, 'IBAN der Gegenpartei');
-      assert.deepEqual([result.rows[0]!.parsed.counterparty, result.rows[0]!.parsed.purpose, result.rows[0]!.parsed.status], ['Lukas Merten', 'Erstes Geld', 'booked']);
+      assert.deepEqual([result.rows[0]!.parsed.counterparty, result.rows[0]!.parsed.purpose, result.rows[0]!.parsed.status], ['Max Muster', 'Erstes Geld', 'booked']);
       assert.match(result.rows[3]!.errors[0]!, /Abgelehnt/);
     });
 
