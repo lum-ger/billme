@@ -104,6 +104,7 @@ const EmailSettingsSchema = z.object({
   smtpUser: z.string().default(''),
   fromName: z.string().default(''),
   fromEmail: z.string().default(''),
+  signatureHtml: z.string().default(''),
 });
 
 const AutomationSettingsSchema = z.object({
@@ -219,6 +220,7 @@ const SettingsBaseSchema = z.object({
     smtpUser: '',
     fromName: '',
     fromEmail: '',
+    signatureHtml: '',
   }),
   automation: AutomationSettingsSchema.optional().default({
     dunningEnabled: false,

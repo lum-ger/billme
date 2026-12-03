@@ -494,6 +494,7 @@ export const registerAutomationRoutes = (
           to: { name: entry.recipientName, email: entry.recipientEmail },
           subject: entry.subject,
           text: entry.bodyText,
+          signatureHtml: settings.settings.email.signatureHtml,
           attachments: [{ filename: `${entry.documentNumber || entry.documentType}.pdf`, path: pdf.path }],
         });
       } catch (error) {
@@ -818,6 +819,7 @@ export const registerAutomationRoutes = (
               to: message.to,
               subject: message.subject,
               text: message.text,
+              signatureHtml: settings.settings.email.signatureHtml,
               ...(message.attachments ? { attachments: message.attachments } : {}),
             }),
             log: async (_scope, entry) => {

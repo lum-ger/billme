@@ -639,6 +639,7 @@ const appSettingsBaseSchema = z.object({
       smtpUser: z.string().default(''),
       fromName: z.string().default(''),
       fromEmail: z.string().default(''),
+      signatureHtml: z.string().default(''),
     })
     .default({
       provider: 'none',
@@ -648,6 +649,7 @@ const appSettingsBaseSchema = z.object({
       smtpUser: '',
       fromName: '',
       fromEmail: '',
+      signatureHtml: '',
     }),
   automation: z
     .object({

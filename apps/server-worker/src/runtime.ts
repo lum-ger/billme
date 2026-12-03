@@ -207,7 +207,10 @@ export class ServerWorkerRuntime {
       dunningHistoryRepo: createPostgresDunningHistoryRepository(this.currentQueryable()),
       delivery: createPostgresDunningDelivery(this.currentQueryable()),
       emailPort: {
-        send,
+        send: (provider, providerConfig, message) => send(provider, providerConfig, {
+          ...message,
+          signatureHtml: settingsSnapshot.settings.email.signatureHtml,
+        }),
         log: async (scope, entry) => {
           const id = randomUUID();
           const createdAt = new Date().toISOString();
@@ -310,6 +313,7 @@ export class ServerWorkerRuntime {
           },
           subject: entry.subject,
           text: entry.bodyText,
+          signatureHtml: settingsSnapshot.settings.email.signatureHtml,
         });
       },
       recordSuccess: async (entry, args) => {

@@ -126,6 +126,7 @@ export interface AppSettings {
     // smtpPassword is stored in OS keychain as 'smtp.password'
     fromName: string;
     fromEmail: string;
+    signatureHtml: string;
     // resendApiKey is stored in OS keychain as 'resend.apiKey'
   };
   automation: {
