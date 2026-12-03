@@ -105,6 +105,7 @@ type ServerModeSettings = {
     smtpUser: string;
     fromName: string;
     fromEmail: string;
+    signatureHtml: string;
   };
   automation: {
     dunningEnabled: boolean;
@@ -255,6 +256,7 @@ const buildSettings = (
       smtpUser: '',
       fromName: '',
       fromEmail: '',
+      signatureHtml: '',
     },
     automation: {
       dunningEnabled: false,

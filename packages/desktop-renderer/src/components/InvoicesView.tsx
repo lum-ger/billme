@@ -794,11 +794,14 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
       if(!selectedDocument) return;
       const companyName = settings?.company?.name?.trim() || 'Ihr Unternehmen';
       const contactPerson = settings?.company?.owner?.trim();
-      const signature = contactPerson ? `${contactPerson}\n${companyName}` : companyName;
+      // A configured mail signature already carries name and company.
+      const closing = settings?.email?.signatureHtml?.trim()
+        ? 'Mit freundlichen Grüßen'
+        : `Mit freundlichen Grüßen,\n${contactPerson ? `${contactPerson}\n${companyName}` : companyName}`;
       setEmailData({
           to: selectedDocument.clientEmail,
           subject: `${documentType === 'invoice' ? 'Rechnung' : 'Angebot'} ${selectedDocument.number}`,
-          message: `Guten Tag,\n\nanbei erhalten Sie ${documentType === 'invoice' ? 'Ihre Rechnung' : 'Ihr Angebot'} ${selectedDocument.number}.\n\nMit freundlichen Grüßen,\n${signature}`
+          message: `Guten Tag,\n\nanbei erhalten Sie ${documentType === 'invoice' ? 'Ihre Rechnung' : 'Ihr Angebot'} ${selectedDocument.number}.\n\n${closing}`
       });
       setIsEmailModalOpen(true);
   };

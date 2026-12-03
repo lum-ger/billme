@@ -152,7 +152,8 @@ export const MOCK_SETTINGS: AppSettings = {
     smtpSecure: true,
     smtpUser: '',
     fromName: '',
-    fromEmail: ''
+    fromEmail: '',
+    signatureHtml: '',
   },
   automation: {
     dunningEnabled: false,
@@ -234,6 +235,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     smtpUser: '',
     fromName: '',
     fromEmail: '',
+    signatureHtml: '',
   },
   automation: {
     dunningEnabled: false,

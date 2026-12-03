@@ -28,11 +28,74 @@ export interface EmailOptions {
   subject: string;
   text: string;
   html?: string;
+  /** HTML signature from Einstellungen → E-Mail, appended below the message. */
+  signatureHtml?: string;
   attachments?: Array<{
     filename: string;
     path: string;
   }>;
 }
+
+const escapeHtml = (value: string): string => value
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
+
+const decodeEntities = (value: string): string => value
+  .replace(/&nbsp;/g, ' ')
+  .replace(/&lt;/g, '<')
+  .replace(/&gt;/g, '>')
+  .replace(/&quot;/g, '"')
+  .replace(/&#39;/g, "'")
+  .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
+  .replace(/&amp;/g, '&');
+
+/**
+ * Keeps only what belongs in a mail body: a pasted full HTML file
+ * (doctype, head, title, comments) is reduced to the inside of its body.
+ */
+export const extractSignatureHtml = (raw: string): string => {
+  let html = raw.replace(/<!--[\s\S]*?-->/g, '');
+  const body = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(html);
+  if (body) html = body[1] ?? '';
+  html = html
+    .replace(/<!doctype[^>]*>/gi, '')
+    .replace(/<head\b[\s\S]*?<\/head>/gi, '')
+    .replace(/<\/?(html|body)\b[^>]*>/gi, '');
+  return html.trim();
+};
+
+/** Plain-text version of the signature for the text/plain part of the mail. */
+export const signatureHtmlToText = (html: string): string => {
+  const text = decodeEntities(
+    extractSignatureHtml(html)
+      .replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, '')
+      .replace(/\s+/g, ' ')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(div|p|tr|li|h[1-6]|table)>/gi, '\n')
+      .replace(/<[^>]+>/g, ''),
+  );
+  return text
+    .split('\n')
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter((line) => line !== '')
+    .join('\n');
+};
+
+/** Builds the text and HTML parts of a mail, with the signature below the message. */
+export const composeEmailBodies = (
+  options: Pick<EmailOptions, 'text' | 'html' | 'signatureHtml'>,
+): { text: string; html: string } => {
+  const signature = options.signatureHtml ? extractSignatureHtml(options.signatureHtml) : '';
+  const baseHtml = options.html ?? escapeHtml(options.text).replace(/\r?\n/g, '<br>');
+  if (!signature) return { text: options.text, html: baseHtml };
+  const signatureText = signatureHtmlToText(signature);
+  return {
+    text: signatureText ? `${options.text}\n\n-- \n${signatureText}` : options.text,
+    html: `<div>${baseHtml}</div><br>${signature}`,
+  };
+};
 
 export interface SmtpConfig {
   host: string;
@@ -83,8 +146,7 @@ export const sendViaSMTP = async (
         from: `"${options.from.name}" <${options.from.email}>`,
         to: `"${options.to.name}" <${options.to.email}>`,
         subject: options.subject,
-        text: options.text,
-        html: options.html ?? options.text.replace(/\n/g, '<br>'),
+        ...composeEmailBodies(options),
         attachments,
       }),
       {
@@ -142,8 +204,7 @@ export const sendViaResend = async (
           from: `${options.from.name} <${options.from.email}>`,
           to: [`${options.to.name} <${options.to.email}>`],
           subject: options.subject,
-          text: options.text,
-          html: options.html ?? options.text.replace(/\n/g, '<br>'),
+          ...composeEmailBodies(options),
           attachments,
         }),
       }),

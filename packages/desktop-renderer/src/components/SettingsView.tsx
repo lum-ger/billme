@@ -1261,6 +1261,33 @@ const SettingsForm: React.FC<{ initialSettings: AppSettings; extraSections: Sett
                 />
               </SettingsCard>
             )}
+
+            {settings.email.provider !== 'none' && (
+              <SettingsCard title="E-Mail-Signatur" subtitle="Wird unter jede E-Mail gesetzt, die Billme verschickt.">
+                <Textarea
+                  id="settingsview-email-signatur"
+                  label="Signatur (HTML)"
+                  fullWidth
+                  rows={8}
+                  className="font-mono text-caption"
+                  value={settings.email.signatureHtml ?? ''}
+                  onChange={(e) => updateNested('email', 'signatureHtml', e.target.value)}
+                  placeholder="Signatur-HTML hier einfügen"
+                  hint="HTML-Signatur einfügen, auch eine ganze HTML-Datei. Empfänger ohne HTML sehen eine Textfassung."
+                />
+                {(settings.email.signatureHtml ?? '').trim() && (
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-caption text-muted">Vorschau</span>
+                    <iframe
+                      title="Vorschau der E-Mail-Signatur"
+                      sandbox=""
+                      srcDoc={settings.email.signatureHtml}
+                      className="h-40 w-full rounded-control border border-border bg-white"
+                    />
+                  </div>
+                )}
+              </SettingsCard>
+            )}
           </>
         );
       case 'dunning': {
