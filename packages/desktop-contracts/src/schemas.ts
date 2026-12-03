@@ -350,6 +350,8 @@ export const eurListItemSchema = z.object({
   flowType: z.enum(['income', 'expense']),
   accountId: z.string().optional(),
   linkedViaInvoice: z.boolean().optional(),
+  /** The bank line as the Bankabgleich lists it (Pro: sourceId is its bank_transactions mirror). */
+  transactionId: z.string().optional(),
   counterparty: z.string(),
   purpose: z.string(),
   suggestedLineId: z.string().optional(),
@@ -729,7 +731,7 @@ export const upsertRecurringPayloadSchema = z.object({
   profile: recurringProfileSchema,
 });
 
-export const csvProfileSchema = z.enum(['auto', 'fints', 'paypal', 'stripe', 'generic']);
+export const csvProfileSchema = z.enum(['auto', 'fints', 'paypal', 'stripe', 'qonto', 'generic']);
 
 export const csvMappingSchema = z.object({
   dateColumn: z.string().min(1),
@@ -742,6 +744,7 @@ export const csvMappingSchema = z.object({
   currencyColumn: z.string().optional(),
   currencyExpected: z.string().optional(),
   feeColumn: z.string().optional(),
+  debitColumn: z.string().optional(),
 });
 
 export const financeImportPreviewSchema = z.object({

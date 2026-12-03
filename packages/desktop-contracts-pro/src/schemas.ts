@@ -132,6 +132,8 @@ export const eurClassificationSchema = z.object({
   vatMode: z.enum(['none', 'default']),
   vatRate: z.number().min(0).max(100).optional(),
   note: z.string().optional(),
+  /** Privateinlage/Privatentnahme: a payment that is no income or expense (stored as its cash fact). */
+  kind: z.enum(['private-withdrawal', 'private-contribution']).optional(),
   updatedAt: z.string(),
 });
 
@@ -175,6 +177,8 @@ export const eurListItemSchema = z.object({
   flowType: z.enum(['income', 'expense']),
   accountId: z.string().optional(),
   linkedViaInvoice: z.boolean().optional(),
+  /** The bank line as the Bankabgleich lists it; sourceId is its bank_transactions mirror. */
+  transactionId: z.string().optional(),
   counterparty: z.string(),
   purpose: z.string(),
   vatWarning: z.string().optional(),
@@ -197,6 +201,8 @@ export const eurUpsertClassificationArgsSchema = z.object({
   vatMode: z.enum(['none', 'default']).optional(),
   vatRate: z.number().min(0).max(100).optional(),
   note: z.string().optional(),
+  /** Privateinlage/Privatentnahme instead of a line; leaving it out with a line or exclusion drops an earlier one. */
+  kind: z.enum(['private-withdrawal', 'private-contribution']).optional(),
 });
 
 export const accountSchema = z.object({
