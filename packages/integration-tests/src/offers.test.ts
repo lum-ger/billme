@@ -245,6 +245,41 @@ for (const product of PRODUCTS) describe(`offers and the document chain (${produ
       assert.equal((await serverOffer(offer.id))!.status, 'cancelled', 'a rejected save changes nothing');
     });
 
+    test('setStatus moves a sent offer freely between statuses, but never back to draft', async () => {
+      const offer = await draftOffer(h.api, { client: 'Frei GmbH' });
+      const set = (status: string) => h.raw('POST', `/offers/${offer.id}/status`, { status, reason: `auf ${status}` });
+      for (const status of ['open', 'accepted', 'declined', 'accepted', 'open', 'cancelled', 'open'] as const) {
+        const response = await set(status);
+        assert.equal(response.status, 200, `${status}: ${response.text}`);
+        const stored = (await serverOffer(offer.id))!;
+        assert.equal(stored.status, status);
+        assert.equal(stored.share?.decision, status === 'accepted' || status === 'declined' ? status : undefined);
+      }
+      assert.equal((await set('draft')).status, 400);
+      assert.equal((await serverOffer(offer.id))!.status, 'open');
+    });
+
+    test('an offer with a follow-up document keeps its accepted status', async () => {
+      const { offer } = await orderFromOffer('Folgebeleg GmbH');
+      const response = await h.raw('POST', `/offers/${offer.id}/status`, { status: 'open', reason: 'doch offen' });
+      assert.equal(response.status, 409, response.text);
+    });
+
+    test('a draft offer or invoice is neither mailed nor published', async () => {
+      const offer = await draftOffer(h.api, { client: 'Nicht senden GmbH' });
+      const invoice = await draftInvoice(h.api, { client: 'Nicht senden GmbH' });
+      const mail = (documentType: string, documentId: string) =>
+        h.raw('POST', '/email/send', { documentType, documentId, recipientEmail: 'x@example.com', recipientName: 'X', subject: 'S', bodyText: 'B' });
+      for (const response of [
+        await mail('offer', offer.id), await mail('invoice', invoice.id),
+        await h.raw('POST', '/portal/publish-offer', { offerId: offer.id }),
+        await h.raw('POST', '/portal/publish-invoice', { invoiceId: invoice.id }),
+      ]) {
+        assert.equal(response.status, 409, response.text);
+        assert.match(response.text, /Entwurf/);
+      }
+    });
+
     test('an offer the portal declined refuses content changes through the typed client', async () => {
       const offer = await draftOffer(h.api, { client: 'Abgelehnt GmbH' });
       assert.equal((await h.raw('POST', '/offers', { reason: 'Portal: abgelehnt', offer: rawOffer(offer, { status: 'declined' }) })).status, 200);
@@ -1242,6 +1277,11 @@ for (const product of PRODUCTS) describe(`offers and the document chain (${produ
       await portal.close();
     });
 
+    /** Only a sent offer can be published. */
+    const sentOffer = async (api: typeof h.api, input: Parameters<typeof draftOffer>[1] = {}) => {
+      const offer = await draftOffer(api, input);
+      return api.offers.setStatus({ id: offer.id, status: 'open', reason: 'versendet' });
+    };
     const setBaseUrl = async (baseUrl: string) => {
       const settings = (await h.api.settings.get())!;
       await h.api.settings.set({ settings: { ...settings, portal: { baseUrl } } } as never);
@@ -1251,7 +1291,7 @@ for (const product of PRODUCTS) describe(`offers and the document chain (${produ
     const customerDecides = (token: string, body: Record<string, unknown> = accepted) =>
       portal.request('POST', `/offers/${token}/decision`, { json: body, headers: { origin: portal.baseUrl } });
     const publishedOffer = async (client = 'Portal GmbH', input: Parameters<typeof draftOffer>[1] = {}) => {
-      const offer = await draftOffer(h.api, { client, ...input });
+      const offer = await sentOffer(h.api, { client, ...input });
       const publication = await h.api.portal.publishOffer({ offerId: offer.id });
       return { offer, publication };
     };
@@ -1277,7 +1317,7 @@ for (const product of PRODUCTS) describe(`offers and the document chain (${produ
     });
 
     test('publishing needs a configured portal and a known offer', async () => {
-      const offer = await draftOffer(h.api, { client: 'Unkonfiguriert GmbH' });
+      const offer = await sentOffer(h.api, { client: 'Unkonfiguriert GmbH' });
       await setBaseUrl('');
       try {
         assert.equal((await h.raw('POST', '/portal/publish-offer', { offerId: offer.id })).status, 503);
@@ -1316,7 +1356,7 @@ for (const product of PRODUCTS) describe(`offers and the document chain (${produ
     });
 
     test('publishing again keeps the token, even when two requests race, and an explicit expiry is honoured', async () => {
-      const offer = await draftOffer(h.api, { client: 'Stabil GmbH' });
+      const offer = await sentOffer(h.api, { client: 'Stabil GmbH' });
       const [a, b] = await Promise.all([h.api.portal.publishOffer({ offerId: offer.id }), h.api.portal.publishOffer({ offerId: offer.id })]);
       assert.equal(a.token, b.token);
       const later = await h.api.portal.publishOffer({ offerId: offer.id, expiresAt: '2099-01-01T00:00:00.000Z' });
@@ -1413,14 +1453,14 @@ for (const product of PRODUCTS) describe(`offers and the document chain (${produ
     });
 
     test('syncing needs a published offer', async () => {
-      const offer = await draftOffer(h.api, { client: 'Unveröffentlicht GmbH' });
+      const offer = await sentOffer(h.api, { client: 'Unveröffentlicht GmbH' });
       const response = await h.raw('POST', '/portal/sync-offer-status', { offerId: offer.id });
       assert.equal(response.status, 409);
       assert.match(response.body.message, /not been published/);
     });
 
     test('an offer published with an expiry in the past cannot be decided and a sync finds nothing', async () => {
-      const offer = await draftOffer(h.api, { client: 'Abgelaufen GmbH' });
+      const offer = await sentOffer(h.api, { client: 'Abgelaufen GmbH' });
       const publication = await h.api.portal.publishOffer({ offerId: offer.id, expiresAt: '2000-01-01T00:00:00.000Z' });
       const response = await customerDecides(publication.token);
       assert.equal(response.status, 410);
@@ -1445,7 +1485,7 @@ for (const product of PRODUCTS) describe(`offers and the document chain (${produ
     });
 
     test('a rejected API key leaves the reserved token in place and the retry reuses it', async () => {
-      const offer = await draftOffer(h.api, { client: 'Falscher Schlüssel GmbH' });
+      const offer = await sentOffer(h.api, { client: 'Falscher Schlüssel GmbH' });
       process.env.PORTAL_API_KEY = 'wrong-key';
       try {
         await assert.rejects(h.api.portal.publishOffer({ offerId: offer.id }));
@@ -1461,7 +1501,7 @@ for (const product of PRODUCTS) describe(`offers and the document chain (${produ
     });
 
     test('a wrong API key is reported as such', async () => {
-      const offer = await draftOffer(h.api, { client: 'Schlüsselfehler GmbH' });
+      const offer = await sentOffer(h.api, { client: 'Schlüsselfehler GmbH' });
       process.env.PORTAL_API_KEY = 'wrong-key';
       try {
         await assert.rejects(h.api.portal.publishOffer({ offerId: offer.id }), /API-Key ungültig/);
@@ -1484,8 +1524,8 @@ for (const product of PRODUCTS) describe(`offers and the document chain (${produ
       const other = newClient({ company: 'Fremd Kunde AG' });
       await h.api.clients.upsert({ client: mine } as never);
       await h.api.clients.upsert({ client: other } as never);
-      const myOffer = await draftOffer(h.api, { client: mine.company, clientId: mine.id });
-      const otherOffer = await draftOffer(h.api, { client: other.company, clientId: other.id });
+      const myOffer = await sentOffer(h.api, { client: mine.company, clientId: mine.id });
+      const otherOffer = await sentOffer(h.api, { client: other.company, clientId: other.id });
       await h.api.portal.publishOffer({ offerId: myOffer.id });
       await h.api.portal.publishOffer({ offerId: otherOffer.id });
 

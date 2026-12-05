@@ -54,6 +54,11 @@ type RuntimeDatabase = ServerDatabase;
 type RuntimeQueryTarget = RuntimeDatabase | ServerDatabaseSession;
 type RuntimeSettings = z.output<typeof appSettingsSchema>;
 
+/** A draft never reaches a customer; exporting it as PDF stays possible. */
+const assertNotDraft = (document: { status: string } | null | undefined): void => {
+  if (document?.status === 'draft') throw new ApiError(409, 'Ein Entwurf wird nicht versendet oder veröffentlicht. Bitte zuerst den Status ändern.');
+};
+
 const okSchema = z.object({ ok: z.literal(true) });
 const portalHealthQuerySchema = z.object({ baseUrl: z.string().min(1) });
 const portalPublishOfferBodySchema = z.object({
@@ -207,6 +212,7 @@ const reserveOfferPortalToken = async (
     const repository = createPostgresOfferRepository(queryable);
     const current = await repository.getById(scope, offerId);
     if (!current) throw new ApiError(404, 'Offer not found');
+    assertNotDraft(current);
     if (current.share?.token) return { offer: current, token: current.share.token };
 
     const token = createPortalToken();
@@ -236,6 +242,7 @@ const reserveInvoicePortalToken = async (
     await queryable.query('SELECT id FROM invoices WHERE tenant_id = $1 AND id = $2 FOR UPDATE', [scope.tenantId, invoiceId]);
     const invoice = await createPostgresInvoiceRepository(queryable).getById(scope, invoiceId);
     if (!invoice) throw new ApiError(404, 'Invoice not found');
+    assertNotDraft(invoice);
     const publication = await getPortalPublication(queryable, scope, 'invoice', invoiceId);
     if (publication) return { invoice, token: publication.token };
 
@@ -577,6 +584,7 @@ export const registerAutomationRoutes = (
     async handler({ request, body }) {
       const session = await requireAutomationMutationSession(sessionFor, request.headers.authorization);
       const db = database();
+      assertNotDraft(await createPostgresOfferRepository(queryTarget(db)).getById(session.scope, body.offerId));
       const settings = await requireSettings(db, session.scope);
       const baseUrl = requirePortalBaseUrl(settings.settings);
       // Reserve the bearer token in the server database before the external
@@ -627,6 +635,7 @@ export const registerAutomationRoutes = (
     async handler({ request, body }) {
       const session = await requireAutomationMutationSession(sessionFor, request.headers.authorization);
       const db = database();
+      assertNotDraft(await createPostgresInvoiceRepository(queryTarget(db)).getById(session.scope, body.invoiceId));
       const settings = await requireSettings(db, session.scope);
       const baseUrl = requirePortalBaseUrl(settings.settings);
       const reservation = await reserveInvoicePortalToken(db, session.scope, session, body.invoiceId);
@@ -716,6 +725,11 @@ export const registerAutomationRoutes = (
     async handler({ request, body }) {
       const session = await requireAutomationMutationSession(sessionFor, request.headers.authorization);
       const db = database();
+      const repositories = createPostgresBillingDependencies(queryTarget(db));
+      const document = body.documentType === 'invoice'
+        ? await repositories.invoiceRepo.getById(session.scope, body.documentId)
+        : await repositories.offerRepo.getById(session.scope, body.documentId);
+      assertNotDraft(document);
       const settings = await requireSettings(db, session.scope);
       try {
         await resolveEmailDelivery(settings.settings);
@@ -723,10 +737,6 @@ export const registerAutomationRoutes = (
         // Never report a queued mail as sent when nothing can deliver it.
         return { success: false, error: error instanceof Error ? error.message : String(error) };
       }
-      const repositories = createPostgresBillingDependencies(queryTarget(db));
-      const document = body.documentType === 'invoice'
-        ? await repositories.invoiceRepo.getById(session.scope, body.documentId)
-        : await repositories.offerRepo.getById(session.scope, body.documentId);
       if (!document) throw new ApiError(404, `${body.documentType} not found`);
       const unitOfWork = createPostgresBillingUnitOfWork(db);
       const queued = await unitOfWork.withTransaction(session.scope, async ({ repositories: txRepositories }) => {

@@ -540,6 +540,11 @@ export const ipcRoutes = {
     args: upsertOfferPayloadSchema,
     result: offerSchema,
   },
+  'offers:setStatus': {
+    channel: 'offers:setStatus',
+    args: z.object({ id: z.string().min(1), status: z.enum(['open', 'accepted', 'declined', 'cancelled']), reason: z.string().min(1) }),
+    result: offerSchema,
+  },
   'offers:delete': {
     channel: 'offers:delete',
     args: deleteWithReasonSchema,

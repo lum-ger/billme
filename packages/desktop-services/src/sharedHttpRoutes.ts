@@ -56,7 +56,7 @@ const SHARED_HTTP_ROUTE_KEYS = new Set<string>([
   'vat:getReport', 'vat:exportCsv', 'vat:exportPdf', 'einvoice:parse', 'documents:exportXRechnung', 'eur:exportDatev',
   'cash:listEntries', 'cash:listReceipts', 'cash:saveEntry', 'cash:saveReceipt', 'cash:deleteEntry', 'cash:matchEntry', 'cash:unmatchEntry', 'cash:listClosedPeriods', 'cash:closePeriod', 'cash:listFiles', 'cash:uploadFile', 'cash:downloadFile',
   'invoices:list', 'invoices:upsert', 'invoices:delete', 'invoices:savePayment', 'invoices:removePayment',
-  'offers:list', 'offers:upsert', 'offers:delete',
+  'offers:list', 'offers:upsert', 'offers:setStatus', 'offers:delete',
   'clients:list', 'clients:upsert', 'clients:delete',
   'projects:list', 'projects:get', 'projects:upsert', 'projects:archive',
   'articles:list', 'articles:upsert', 'articles:delete',
@@ -238,6 +238,10 @@ export const createSharedHttpInvoke = ({ product, routes, reasons, transport }: 
         const parsed = args as IpcArgs<'offers:upsert'>;
         const { tenantId: _tenantId, ...offer } = toDomainOffer(scope, parsed.offer);
         return toLegacyOffer(await requestJson('POST', `${prefix}/offers`, serverOfferSchema, { reason: parsed.reason, offer, reservationId: parsed.offer.numberReservationId }));
+      }
+      case 'offers:setStatus': {
+        const { id, status, reason } = args as IpcArgs<'offers:setStatus'>;
+        return toLegacyOffer(await requestJson('POST', `${prefix}/offers/${encodeURIComponent(id)}/status`, serverOfferSchema, { status, reason }));
       }
       case 'offers:delete': {
         const parsed = args as IpcArgs<'offers:delete'>;

@@ -313,3 +313,34 @@ test('a partial payment reads "Teilbezahlt", an overpayment is refused with the 
   expect((await invoices(page)).find((invoice) => invoice.id === draft.id).payments.map((entry) => entry.amount)).toEqual([200]);
   await shot('overpaid');
 });
+
+test('a draft offer is not sent; the status is changed freely after confirming to leave the draft', async () => {
+  const { page, baseUrl } = desktop;
+  const reservation = await invokeDesktopIpc(page, 'numbers:reserve', { kind: 'offer' });
+  const id = `draft-offer-${Date.now()}`;
+  await invokeDesktopIpc(page, 'offers:upsert', { reason: 'E2E Entwurf', offer: {
+    id, number: reservation.number, numberReservationId: reservation.reservationId, clientId: 'c1', client: 'Versand Kunde',
+    clientEmail: 'versand@example.com', clientAddress: 'Weg 1\n10115 Berlin', date: localToday(), dueDate: '2099-12-31', amount: 50, status: 'draft',
+    items: [{ kind: 'item', description: 'Leistung', quantity: 1, price: 50, total: 50 }], payments: [], history: [], taxMode: 'small_business_19_ustg',
+  } });
+  const stored = async () => (await invokeDesktopIpc(page, 'offers:list', {})).find((offer) => offer.id === id);
+  await page.reload();
+  await page.goto(appUrl(baseUrl, '/documents'));
+  await page.getByRole('radiogroup', { name: 'Dokumentart' }).getByRole('radio', { name: 'Angebote' }).click();
+  await page.getByRole('row', { name: `Angebot ${reservation.number} öffnen` }).click();
+  const confirm = page.getByRole('dialog', { name: 'Entwurf abschließen' });
+  await page.getByRole('button', { name: 'Senden' }).click();
+  await expect(confirm).toContainText('dann versenden');
+  await confirm.getByRole('button', { name: 'Abbrechen' }).click();
+  expect((await stored()).status, 'cancel keeps the draft').toBe('draft');
+  await page.getByRole('button', { name: 'Senden' }).click();
+  await confirm.getByRole('button', { name: 'Status ändern' }).click();
+  await expect.poll(async () => (await stored()).status).toBe('open');
+  await expect(page.getByRole('dialog').getByText(/senden/i).first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  const status = page.getByRole('combobox', { name: 'Angebotsstatus' });
+  for (const value of ['accepted', 'declined', 'cancelled', 'open']) {
+    await status.selectOption(value);
+    await expect.poll(async () => (await stored()).status).toBe(value);
+  }
+});

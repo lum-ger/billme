@@ -182,7 +182,7 @@ test('records a phone acceptance and converts the offer into an invoice', async 
   await expect(page.getByText('Noch keine Entscheidung')).toBeVisible();
   await expect(page.getByRole('menuitem', { name: 'Zahlungslink kopieren' })).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Angenommen' }).click();
+  await page.getByRole('combobox', { name: 'Angebotsstatus' }).selectOption('accepted');
   await expect(page.getByRole('button', { name: 'In Rechnung umwandeln' })).toBeVisible();
   await expect.poll(async () => (await invokeDesktopIpc(page, 'offers:list', {})).find((row) => row.id === offer.id)?.shareDecision).toBe('accepted');
 });

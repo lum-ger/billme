@@ -2432,6 +2432,15 @@ const invoke = async <K extends IpcRouteKey>(key: K, args: IpcArgs<K>): Promise<
       else offers.unshift(normalized);
       return structuredClone(normalized) as IpcResult<K>;
     }
+    case 'offers:setStatus': {
+      const { id, status } = args as IpcArgs<'offers:setStatus'>;
+      const offer = offers.find((o) => o.id === id);
+      if (!offer) throw new Error('Offer not found');
+      offer.status = status as typeof offer.status;
+      offer.shareDecision = status === 'accepted' || status === 'declined' ? status : null;
+      offer.acceptedAt = status === 'accepted' ? new Date().toISOString() : null;
+      return structuredClone(offer) as IpcResult<K>;
+    }
     case 'offers:delete': {
       const { id } = args as IpcArgs<'offers:delete'>;
       const idx = offers.findIndex((o) => o.id === id);

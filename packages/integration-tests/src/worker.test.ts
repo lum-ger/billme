@@ -704,6 +704,7 @@ describe('server worker', () => {
         // "localhost" reaches the same stub as the pinned 127.0.0.1 address, so a leak would show up there.
         const elsewhere = await newTenant('portal-unpinned', { portal: { baseUrl: portal.url.replace('127.0.0.1', 'localhost') } });
         const offer = await draftOffer(elsewhere.api, { client: 'Portal Kunde' });
+        await elsewhere.api.offers.setStatus({ id: offer.id, status: 'open', reason: 'versendet' });
         portal.requests.length = 0;
         const refused = await h.http('POST', '/api/v1/lite/portal/publish-offer', { token: elsewhere.token, body: { offerId: offer.id } });
         assert.equal(refused.status, 409, refused.text);

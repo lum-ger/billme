@@ -215,8 +215,10 @@ test('offer to invoice: create, accept by phone, convert once, same items and am
   await expect(pageTitle(page)).toHaveText(offerNumber);
   await expect(page.getByText('Noch keine Entscheidung')).toBeVisible();
   await expect(page.getByRole('button', { name: 'In Rechnung umwandeln' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Angenommen' }).click();
-  await expect(alertRegion(page).getByText('Angebot als angenommen markiert.')).toBeVisible();
+  await page.getByRole('combobox', { name: 'Angebotsstatus' }).selectOption('accepted');
+  const leaveDraft = page.getByRole('dialog', { name: 'Entwurf abschließen' });
+  if (await leaveDraft.isVisible().catch(() => false)) await leaveDraft.getByRole('button', { name: 'Status ändern' }).click();
+  await expect(alertRegion(page).getByText('Angebot steht jetzt auf „Angenommen“.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'In Rechnung umwandeln' })).toBeVisible();
   await shot('offer-accepted');
   expect(byId(await listOffers(page), offer.id).shareDecision).toBe('accepted');

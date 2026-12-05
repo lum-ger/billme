@@ -26,6 +26,18 @@ export const useUpsertOfferMutation = () => {
   });
 };
 
+export const useSetOfferStatusMutation = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: { id: string; status: 'open' | 'accepted' | 'declined' | 'cancelled'; reason: string }) =>
+      ipc.offers.setStatus(vars),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(offersKey, (prev) =>
+        (Array.isArray(prev) ? prev : []).map((offer) => (offer.id === updated.id ? updated : offer)));
+    },
+  });
+};
+
 export const useDeleteOfferMutation = () => {
   const queryClient = useQueryClient();
   return useMutation({

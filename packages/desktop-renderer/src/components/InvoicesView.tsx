@@ -19,7 +19,7 @@ import {
   type InvoiceStatus,
 } from '@billme/desktop-core/types';
 import { useDeleteInvoiceMutation, useInvoicesQuery, useUpsertInvoiceMutation, useInvoicePaymentMutation } from '../hooks/useInvoices';
-import { useDeleteOfferMutation, useOffersQuery, useUpsertOfferMutation } from '../hooks/useOffers';
+import { useDeleteOfferMutation, useOffersQuery, useSetOfferStatusMutation, useUpsertOfferMutation } from '../hooks/useOffers';
 import { useSettingsQuery } from '../hooks/useSettings';
 import { formatDocumentHistoryAction } from '../documentHistory';
 import { READ_ONLY_HINT, canMutate, getRendererRuntime, ipc } from '../runtime-api';
@@ -96,6 +96,9 @@ const matchesPeriod = (date: string | undefined, period: PeriodFilter): boolean 
     case 'last_year': return date.startsWith(`${year - 1}-`);
   }
 };
+type OfferStatusChoice = 'open' | 'accepted' | 'declined' | 'cancelled';
+const OFFER_STATUS_LABELS: Record<OfferStatusChoice, string> = { open: 'Offen', accepted: 'Angenommen', declined: 'Abgelehnt', cancelled: 'Storniert' };
+
 const matchesOfferFilter = (offer: Offer, filter: StatusFilter): boolean => {
   const decision = offer.shareDecision ?? (offer.status === 'accepted' || offer.status === 'declined' ? offer.status : undefined);
   switch (filter) {
@@ -321,6 +324,9 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
     refetch: refetchOffers,
   } = useOffersQuery();
   const upsertOffer = useUpsertOfferMutation();
+  const setOfferStatus = useSetOfferStatusMutation();
+  // Waiting for a confirmation: leaving "Entwurf", optionally to send or publish right after.
+  const [leaveDraft, setLeaveDraft] = useState<{ status: OfferStatusChoice; then?: 'email' | 'publish' } | null>(null);
   const deleteOffer = useDeleteOfferMutation();
   const {
     data: settings,
@@ -944,24 +950,42 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
       }
   };
 
-  // Customers also accept by phone or mail; record that decision without the portal.
-  const handleRecordOfferDecision = (decision: 'accepted' | 'declined') => {
-      if (!selectedOffer) return;
-      const reason = decision === 'accepted' ? 'Angebot manuell als angenommen markiert' : 'Angebot manuell als abgelehnt markiert';
-      upsertOffer.mutate(
-        {
-          offer: {
-            ...selectedOffer,
-            shareDecision: decision,
-            acceptedAt: decision === 'accepted' ? new Date().toISOString() : selectedOffer.acceptedAt,
-          },
-          reason,
-        },
-        {
-          onSuccess: () => notify('success', decision === 'accepted' ? 'Angebot als angenommen markiert.' : 'Angebot als abgelehnt markiert.'),
-          onError: (error: unknown) => notify('error', `Entscheidung konnte nicht gespeichert werden: ${error instanceof Error ? error.message : String(error)}`),
-        },
-      );
+  // Customers also answer by phone or mail, so the status can be set by hand.
+  const applyOfferStatus = async (status: OfferStatusChoice): Promise<boolean> => {
+      if (!selectedOffer) return false;
+      const label = OFFER_STATUS_LABELS[status];
+      try {
+        await setOfferStatus.mutateAsync({ id: selectedOffer.id, status, reason: `Angebotsstatus auf „${label}“ gesetzt` });
+        notify('success', `Angebot steht jetzt auf „${label}“.`);
+        return true;
+      } catch (error) {
+        notify('error', `Status konnte nicht geändert werden: ${errorText(error)}`);
+        return false;
+      }
+  };
+
+  const handleOfferStatusChange = (status: OfferStatusChoice) => {
+      if (selectedOffer?.status === 'draft') setLeaveDraft({ status });
+      else void applyOfferStatus(status);
+  };
+
+  const handleConfirmLeaveDraft = () => {
+      if (!leaveDraft) return;
+      const { status, then } = leaveDraft;
+      void (async () => {
+        const changed = await applyOfferStatus(status);
+        setLeaveDraft(null);
+        if (!changed) return;
+        if (then === 'email') handleOpenEmail();
+        if (then === 'publish') handlePublishOffer();
+      })();
+  };
+
+  /** A draft never goes out: offers are switched to "Offen" first, invoices have to be issued. */
+  const handleSendClick = () => {
+      if (selectedDocument?.status !== 'draft') handleOpenEmail();
+      else if (documentType === 'offer') setLeaveDraft({ status: 'open', then: 'email' });
+      else notify('error', 'Ein Rechnungsentwurf wird nicht versendet. Stelle die Rechnung zuerst.');
   };
 
   const handleCreateReminder = () => {
@@ -1014,6 +1038,17 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
 
   const renderReminderDialogs = () => (
     <>
+      {leaveDraft && selectedOffer && (
+        <ConfirmDialog
+          open
+          title="Entwurf abschließen"
+          description={`Angebot ${selectedOffer.number} auf „${OFFER_STATUS_LABELS[leaveDraft.status]}“ setzen${leaveDraft.then === 'email' ? ' und dann versenden' : leaveDraft.then === 'publish' ? ' und dann veröffentlichen' : ''}? Danach lässt sich der Inhalt nicht mehr bearbeiten, und es gibt keinen Weg zurück zum Entwurf.`}
+          confirmLabel="Status ändern"
+          onConfirm={handleConfirmLeaveDraft}
+          onCancel={() => setLeaveDraft(null)}
+          busy={setOfferStatus.isPending}
+        />
+      )}
       {confirmFinalize && selectedDocument && (
         <ConfirmDialog
           open
@@ -1592,7 +1627,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                     <Button variant="secondary" onClick={handleDownloadPdf} title="PDF herunterladen">
                       <Download size={16} aria-hidden="true" /> PDF
                     </Button>
-                    <Button onClick={handleOpenEmail}>
+                    <Button onClick={handleSendClick}>
                       <Mail size={16} aria-hidden="true" /> Senden
                     </Button>
                   </>
@@ -1610,15 +1645,16 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                     </div>
 
                     <div className="ml-auto flex flex-wrap items-center gap-2">
-                      {documentType === 'offer' && !selectedDocument.shareDecision && (
-                        <>
-                          <Button variant="secondary" onClick={() => handleRecordOfferDecision('accepted')} disabled={upsertOffer.isPending} title="Kunde hat das Angebot angenommen (z. B. per Telefon oder E-Mail)">
-                            <CheckCircle size={16} aria-hidden="true" /> Angenommen
-                          </Button>
-                          <Button variant="secondary" onClick={() => handleRecordOfferDecision('declined')} disabled={upsertOffer.isPending} title="Kunde hat das Angebot abgelehnt">
-                            Abgelehnt
-                          </Button>
-                        </>
+                      {documentType === 'offer' && !offerOrder && (
+                        <Select
+                          aria-label="Angebotsstatus"
+                          value={selectedDocument.shareDecision ?? (selectedDocument.status === 'expired' ? 'open' : selectedDocument.status)}
+                          onChange={(event) => handleOfferStatusChange(event.target.value as OfferStatusChoice)}
+                          disabled={setOfferStatus.isPending}
+                        >
+                          {selectedDocument.status === 'draft' && !selectedDocument.shareDecision && <option value="draft" disabled>Entwurf</option>}
+                          {Object.entries(OFFER_STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        </Select>
                       )}
 
                       {documentType === 'offer' && offerOrder && (
@@ -1695,7 +1731,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
 
                       {documentType === 'offer' && (
                         !selectedDocument.shareToken ? (
-                          <Button variant="secondary" onClick={handlePublishOffer} title="Öffentlichen Link erzeugen">
+                          <Button variant="secondary" onClick={() => (selectedDocument.status === 'draft' ? setLeaveDraft({ status: 'open', then: 'publish' }) : handlePublishOffer())} title="Öffentlichen Link erzeugen">
                             <Link size={16} aria-hidden="true" /> Veröffentlichen
                           </Button>
                         ) : (

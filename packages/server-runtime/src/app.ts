@@ -832,6 +832,46 @@ const registerBillingRoutes = (app: FastifyInstance, product: 'lite' | 'pro', pr
   });
 
   typedRoute(app, {
+    method: 'POST',
+    url: `${prefix}/offers/:id/status`,
+    params: entityIdParamsSchema,
+    body: z.object({ status: z.enum(['open', 'accepted', 'declined', 'cancelled']), reason: z.string().trim().min(1) }),
+    response: offerSchema,
+    async handler({ request, params, body }) {
+      const session = await requireMutationSessionFor(app, product, request.headers.authorization);
+      const pool = requireDatabase(app);
+      const saved = await pool.transaction({}, async (transaction) => {
+        await transaction.query('SELECT id FROM offers WHERE tenant_id=$1 AND id=$2 FOR UPDATE', [session.scope.tenantId, params.id]);
+        const repositories = createPostgresBillingDependencies(transaction);
+        const before = await repositories.offerRepo.getById(session.scope, params.id);
+        if (!before) throw new ApiError(404, 'Offer not found');
+        if (body.status !== 'accepted') {
+          const references = await transaction.query('SELECT id FROM invoices WHERE tenant_id=$1 AND source_document_id=$2 UNION ALL SELECT invoice_id AS id FROM offer_invoice_conversions WHERE tenant_id=$1 AND offer_id=$2', [session.scope.tenantId, params.id]);
+          if (references.rows.length) throw new ApiError(409, 'Zu diesem Angebot gibt es bereits Folgebelege, es bleibt angenommen.');
+        }
+        // The decision is replaced as a whole; the published link stays.
+        const { decision: _decision, acceptedAt: _at, acceptedBy: _by, acceptedEmail: _email, acceptedUserAgent: _agent, decisionTextVersion: _text, ...published } = before.share ?? {};
+        const decided = body.status === 'accepted' || body.status === 'declined'
+          ? { decision: body.status, ...(body.status === 'accepted' ? { acceptedAt: new Date().toISOString() } : {}) }
+          : {};
+        const share = { ...published, ...decided };
+        const after = await repositories.offerRepo.save(session.scope, {
+          ...before,
+          status: body.status,
+          share: Object.keys(share).length ? share : undefined,
+          updatedAt: new Date().toISOString(),
+        });
+        await repositories.auditLog.append(
+          session.scope,
+          buildAuditEntry(session.scope, session, 'offer', after.id, 'offer.status', body.reason, before, after),
+        );
+        return after;
+      });
+      return withOfferHistory(pool, session.scope, saved);
+    },
+  });
+
+  typedRoute(app, {
     method: 'DELETE',
     url: `${prefix}/offers/:id`,
     params: entityIdParamsSchema,
