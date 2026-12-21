@@ -76,9 +76,9 @@ const YEAR = new Date().getFullYear();
 const MAP = { dateColumn: 'Date', amountColumn: 'Amount', counterpartyColumn: 'Name', purposeColumn: 'Purpose' };
 const HEADER = 'Date,Amount,Name,Purpose';
 const QONTO_HEADER = 'Status;Abrechnungsdatum (UTC);Abrechnungstag (lokal);Datum des Vorgangs (UTC);Datum des Vorgangs (lokal);Gesamtbetrag (inkl. MwSt.);Soll;Haben;Kontostand;Währung;Gesamtbetrag (inkl. MwSt.) (lokal);Währung (lokal);MwSt.-Betrag insgesamt;Gesamtbetrag (ohne MwSt.);MwSt.-Betrag (7.0%);Betrag (ohne 7.0% MwSt.);MwSt.-Betrag (19.0%);Betrag (ohne 19.0% MwSt.);Kontoname;Konto-IBAN;Name der Gegenpartei;IBAN der Gegenpartei;Zahlungsart;Kartenname;Veranlasst von;E-Mail-Adresse des Initiators;Team;Anhang;Anhang erforderlich;Anhang verloren gegangen;Transaktions-ID;Referenz;Notiz;Bank;Konto ID;Cashflow-Kategorie;Cashflow-Unterkategorie';
-/** One line of a Qonto export; a pending line has no settlement date yet. */
+/** One line of a Qonto export; a line Qonto has not settled ("In Bearbeitung") has no settlement date yet. */
 const qontoLine = (o: { id?: string; status?: string; date: string; soll?: string; haben?: string; name?: string; ref?: string }) => {
-  const settled = o.status === 'Ausstehend' ? '' : o.date;
+  const settled = o.status === 'In Bearbeitung' ? '' : o.date;
   const amount = o.haben ?? o.soll!;
   return `${o.status ?? 'Abgerechnet'};${settled};${settled};${o.date};${o.date};${amount};${o.soll ?? ''};${o.haben ?? ''};100,00;EUR;${amount};EUR;;${amount};;;;;Hauptkonto;DE02120300000000202051;${o.name ?? 'Max Muster'};DE89370400440532013000;Überweisen;;;;;"";true;false;${o.id ?? 'q-1'};${o.ref ?? 'Erstes Geld'};;Qonto;DE02120300000000202051;;`;
 };
@@ -343,6 +343,14 @@ for (const product of PRODUCTS) describe(`transactions, banking and cash (${prod
       assert.equal(result.suggestedMapping.counterpartyIbanColumn, 'IBAN der Gegenpartei');
       assert.deepEqual([result.rows[0]!.parsed.counterparty, result.rows[0]!.parsed.purpose, result.rows[0]!.parsed.status], ['Max Muster', 'Erstes Geld', 'booked']);
       assert.match(result.rows[3]!.errors[0]!, /Abgelehnt/);
+    });
+
+    test('a Qonto line "In Bearbeitung" is pending, and a 0,00 card hold is left out', async () => {
+      const csv = `${QONTO_HEADER}\n${qontoLine({ id: 'q-1', status: 'In Bearbeitung', date: '21-12-2026 14:36:13', soll: '-164,89', name: 'metro.de' })}\n${qontoLine({ id: 'q-2', status: 'In Bearbeitung', date: '21-12-2026 14:35:42', soll: '0,00', name: 'GOOGLE *CHROME TEMP' })}\n${qontoLine({ id: 'q-3', date: '18-12-2026 15:10:00', soll: '-17,59', name: 'Baumarkt' })}\n`;
+      const result = await preview(csv);
+      assert.deepEqual(result.rows.map((row) => row.parsed.status), ['pending', 'pending', 'booked']);
+      assert.deepEqual(result.rows.map((row) => row.errors.length), [0, 1, 0]);
+      assert.match(result.rows[1]!.errors[0]!, /0,00/);
     });
 
     test('an impossible DD-MM-YYYY date is rejected, not moved to another day', async () => {
@@ -712,7 +720,7 @@ for (const product of PRODUCTS) describe(`transactions, banking and cash (${prod
       const accountId = (await newAccount()).id;
       const id = `q-${randomUUID().slice(0, 8)}`;
       const name = unique('Lieferant');
-      const pendingCsv = `${QONTO_HEADER}\n${qontoLine({ id, status: 'Ausstehend', date: `05-08-${YEAR} 14:02:11`, soll: '-49,90', name })}\n`;
+      const pendingCsv = `${QONTO_HEADER}\n${qontoLine({ id, status: 'In Bearbeitung', date: `05-08-${YEAR} 14:02:11`, soll: '-49,90', name })}\n`;
       const first = await h.api.finance.importCommit({ path: await writeCsv(pendingCsv), accountId, mapping: (await preview(pendingCsv)).suggestedMapping, profile: 'qonto' } as never);
       assert.deepEqual([first.imported, first.errors.length], [1, 0]);
       assert.equal((await txsOf(accountId))[0]!.status, 'pending');
