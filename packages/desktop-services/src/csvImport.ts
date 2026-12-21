@@ -381,10 +381,12 @@ const buildRows = (params: {
     const statusRaw = params.mapping.statusColumn ? String(raw[params.mapping.statusColumn] ?? '').trim() : '';
     const externalId = params.mapping.externalIdColumn ? String(raw[params.mapping.externalIdColumn] ?? '').trim() : '';
 
-    // "Vorgemerkt" (banks) and "Ausstehend" (PayPal) are not yet booked; a later import of the booked line takes it over.
-    const status: 'pending' | 'booked' = /pending|offen|vorgemerkt|ausstehend/i.test(statusRaw) ? 'pending' : 'booked';
+    // "Vorgemerkt" (banks), "Ausstehend" (PayPal) and "In Bearbeitung" (Qonto) are not yet booked; a later import of the booked line takes it over.
+    const status: 'pending' | 'booked' = /pending|offen|vorgemerkt|ausstehend|bearbeitung|processing/i.test(statusRaw) ? 'pending' : 'booked';
     // A declined card payment (Qonto lists it with the status "Abgelehnt") never moved any money.
     if (/^(abgelehnt|declined)$/i.test(statusRaw)) rowErrors.push(`Abgelehnte Zahlung wird nicht importiert (Status "${statusRaw}")`);
+    // Neither does a line of 0,00 without a fee: Qonto lists every card check (Google, Amazon, Strato …) that way.
+    else if (amount === 0 && !feeValue) rowErrors.push('Zeile über 0,00 € (Kartenprüfung/Vormerkung) wird nicht importiert');
 
     let type: 'income' | 'expense' | undefined;
     if (amount !== null) {
