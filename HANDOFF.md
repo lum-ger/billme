@@ -5,7 +5,8 @@
 Zweig `claude/billme-pro-install-0k8f3p` im Fork `lum-ger/billme`, Ausgangspunkt `facd7b7`. Umfang: Befunde, die eine lokale Installation unter Linux betreffen. Servermodus-Befunde sind bewusst nicht angefasst.
 
 - **Datenübernahme aus v0.4.0:** `takeOverLegacySqlite` (embedded-server-runtime) importiert beim ersten Start. Testbestand: `packages/integration-tests/fixtures/billme-pro-v0.4.0-data.sql.gz`.
-- **SKR in v0.4.0:** Automatische Buchungen liefen dort auf SKR04, die Kontenauswahl zeigte SKR03. Übernommene Buchungen können deshalb beide Rahmen mischen; die Einrichtung fragt den Rahmen einmal ab.
+- **SKR in v0.4.0:** Vorschläge, §13b und AfA liefen dort auf SKR04, die Kontenauswahl zeigte SKR03, und die Bankseite war fast immer 1200 (SKR03). Gebuchte Sätze bleiben, wie sie sind, und können beide Rahmen mischen; Bankkonten und offene Entwürfe ziehen auf den gewählten Rahmen um. Die Einrichtung schlägt den Rahmen nach den gebuchten Konten vor und darf ihn bis zur ersten neuen Buchung ändern (`confirmsTakeover`).
+- **„Gebucht“ in v0.4.0:** hieß „bei der Bank gebucht“, nicht „im Journal“. `loadOpenBankLines` übernimmt solche Zeilen als offen. Rechnungen aus v0.4.0 sind nicht im Journal (`isInvoiceOutsideJournal`): Zahlungen, Zuordnung und Korrekturen buchen dort nichts. Bei Soll-Versteuerung fehlt ihre USt damit in der UStVA, bis die Bankzeile gebucht ist.
 - **Fachlich:** 40-€-Pauschale und Verzugszinsen nach § 288 BGB, 10-Tage-Regel in Pro, EÜR ab 2025 ohne feste Obergrenze.
 - **Technisch:** Electron 45.8.2, Overrides für korrigierte indirekte Pakete in der Wurzel-`package.json`, Node.js 22 in der CI.
 - **Offen:**

@@ -5,7 +5,7 @@ import { createPostgresBillingDependencies, creditedAmount, isSkontoPayment, set
 import { assertLitePeriodsOpen, periodClosedMessage } from './liteCash.js';
 import { tenDayRecurringYear } from './eurReport.js';
 import { appendWithClient } from './audit.js';
-import { bookBankLinkInTransaction, findActiveOpenItemPayment, reverseOpenItemPaymentInTransaction } from './proAccountingRepository.js';
+import { bookBankLinkInTransaction, findActiveOpenItemPayment, isInvoiceOutsideJournal, reverseOpenItemPaymentInTransaction } from './proAccountingRepository.js';
 import { runInTransaction, type PostgresQueryable } from './connection.js';
 import type { ServerDatabase, ServerDatabaseSession } from '../database.js';
 
@@ -735,7 +735,7 @@ export const linkServerTransaction = async (
     if (existingPayment && (appliedAmountCents === undefined || Math.round(existingPayment.amount * 100) === appliedAmountCents)) return { success: true, invoice };
     throw new Error('TRANSACTION_ALREADY_LINKED');
   }
-  if (scope.product === 'pro') {
+  if (scope.product === 'pro' && !await isInvoiceOutsideJournal(session, scope, invoiceId)) {
     // Pro (P2): the bank line is booked through OPOS, Bank (account of the bank line) an Forderungen, in this
     // transaction; open item, journal and the payments listed on the invoice move together.
     await bookBankLinkInTransaction(session, scope, { legacyTransactionId: transaction.id, invoiceId, appliedAmount: appliedAmountCents === undefined ? undefined : appliedAmountCents / 100, mutation: { reason, actor: { type: 'user', id: actor.id, displayName: actor.displayName } } });

@@ -442,6 +442,19 @@ const bankLineIssue = async (db: PostgresQueryable, t: string, draft: BookingDra
   const euro = (amount / 100).toFixed(2).replace('.', ',');
   return issue('BANK_LINE_MISMATCH', `Die Bankzeile muss ${euro} € im ${bank.type === 'income' ? 'Soll' : 'Haben'} auf dem Konto ${account} des Bankkontos buchen.`, 'lines');
 };
+/**
+ * "Neu kontieren" after a Storno starts from the lines that were posted. The bank account can have another ledger account
+ * by now (changed since, or 1200 from v0.4.0), so its line, the only one on its side, moves there.
+ */
+const withCurrentBankLine = async (db: PostgresQueryable, t: string, draft: BookingDraftEntity): Promise<BookingDraftEntity> => {
+  const bank = (await q<DraftBankLine>(db, `SELECT account_id,amount,type FROM bank_transactions WHERE tenant_id=$1 AND id=$2`, [t, draft.transactionId]))[0];
+  if (!bank || !await bankLineIssue(db, t, draft, bank)) return draft;
+  const side = bank.type === 'income' ? 'debitAmount' : 'creditAmount';
+  const own = draft.lines.filter((line) => Number(line[side]) > 0);
+  if (own.length !== 1) return draft;
+  const accountNumber = await bankLedgerAccount(db, t, bank.account_id);
+  return { ...draft, lines: draft.lines.map((line) => (line === own[0] ? { ...line, accountNumber } : line)) };
+};
 /** The customer or vendor of an open item, for booking texts. */
 const openItemPartnerName = async (db: PostgresQueryable, t: string, item: { source_type: string; source_id: string }): Promise<string | undefined> => {
   if (item.source_type === 'outgoing_invoice') return (await q<any>(db, `SELECT client FROM invoices WHERE tenant_id=$1 AND id=$2`, [t, item.source_id]))[0]?.client || undefined;
@@ -1293,7 +1306,7 @@ export const createPostgresProAccountingRepository = (db: PostgresQueryable): Pr
     return postedSourceDraft ? draft : { ...draft, isVirtualProjection: true };
   }); },
   async saveDraft(scope, draft) { return inTx(db, (tx) => saveDraftTarget(tx, scope, draft, draft.mutation)); },
-  async dispatchDraftAction(scope, args) { return inTx(db, async (tx) => { const draft = await getDraft(tx, scope, args.transactionId); if (!draft) throw new Error('Draft not found'); const transitions: Record<string, string[]> = { imported: ['suggested','incomplete','pending_approval'], suggested: ['suggested','incomplete','pending_approval'], incomplete: ['suggested','incomplete','pending_approval'], ready_for_review: ['pending_approval'], pending_approval: ['approved','incomplete'], approved: ['approved'], posted: ['reversed'], reversed: ['corrected'], corrected: ['suggested','incomplete','pending_approval'], period_locked: ['incomplete','suggested'], integration_error: ['incomplete','suggested'] }; const targets: Record<string, string> = { save_draft: 'suggested', submit_for_review: 'pending_approval', approve: 'approved', reject: 'incomplete', post: 'approved', reverse: 'reversed', create_correction: 'corrected', request_receipt: 'incomplete' }; const target = targets[args.action]; if (!transitions[draft.workflowStatus]?.includes(target)) throw new Error(`Invalid workflow transition: ${draft.workflowStatus} -> ${target}`); return saveDraftTarget(tx, scope, { ...draft, workflowStatus: target as BookingDraftEntity['workflowStatus'], validationIssues: args.action === 'reject' && args.rejectReason ? [{ id: randomUUID(), code: 'MANUAL_REVIEW_REJECTED', severity: 'warning', message: args.rejectReason, blocking: false, source: 'user' }] : draft.validationIssues }, args.mutation); }); },
+  async dispatchDraftAction(scope, args) { return inTx(db, async (tx) => { const draft = await getDraft(tx, scope, args.transactionId); if (!draft) throw new Error('Draft not found'); const transitions: Record<string, string[]> = { imported: ['suggested','incomplete','pending_approval'], suggested: ['suggested','incomplete','pending_approval'], incomplete: ['suggested','incomplete','pending_approval'], ready_for_review: ['pending_approval'], pending_approval: ['approved','incomplete'], approved: ['approved'], posted: ['reversed'], reversed: ['corrected'], corrected: ['suggested','incomplete','pending_approval'], period_locked: ['incomplete','suggested'], integration_error: ['incomplete','suggested'] }; const targets: Record<string, string> = { save_draft: 'suggested', submit_for_review: 'pending_approval', approve: 'approved', reject: 'incomplete', post: 'approved', reverse: 'reversed', create_correction: 'corrected', request_receipt: 'incomplete' }; const target = targets[args.action]; if (!transitions[draft.workflowStatus]?.includes(target)) throw new Error(`Invalid workflow transition: ${draft.workflowStatus} -> ${target}`); return saveDraftTarget(tx, scope, { ...(args.action === 'create_correction' ? await withCurrentBankLine(tx, tenant(scope), draft) : draft), workflowStatus: target as BookingDraftEntity['workflowStatus'], validationIssues: args.action === 'reject' && args.rejectReason ? [{ id: randomUUID(), code: 'MANUAL_REVIEW_REJECTED', severity: 'warning', message: args.rejectReason, blocking: false, source: 'user' }] : draft.validationIssues }, args.mutation); }); },
   async validateTaxCompliance(scope, args) { const draft = args.draftId ? (await q<any>(db, `SELECT * FROM booking_drafts WHERE tenant_id=$1 AND id=$2`, [tenant(scope), args.draftId]))[0] : args.transactionId ? await getDraft(db, scope, args.transactionId) : null; if (!draft) throw new Error('Draft not found'); if ('draft_json' in draft) { const lines = await q<any>(db, `SELECT * FROM booking_draft_lines WHERE tenant_id=$1 AND draft_id=$2 ORDER BY line_no`, [tenant(scope), draft.id]); const issues = await q<any>(db, `SELECT * FROM draft_validation_issues WHERE tenant_id=$1 AND draft_id=$2`, [tenant(scope), draft.id]); const parsed = draftFromRows(draft, lines, issues, scope); const saved = await inTx(db, (tx) => saveDraftTarget(tx, scope, parsed, args.mutation)); return { ok: !saved.validationIssues.some((x) => x.blocking), issues: saved.validationIssues }; } return { ok: !(draft as BookingDraftEntity).validationIssues.some((x) => x.blocking), issues: (draft as BookingDraftEntity).validationIssues }; },
   async postDraft(scope, draftId, options: PostDraftOptions = {}) { return inTx(db, async (tx) => { const t = tenant(scope); /* Booked again after a Storno: its own key per round, so the replay below finds this round's entry and the old one stays. */ const earlier = Number((await q<any>(tx, `SELECT count(*) AS n FROM journal_entries WHERE tenant_id=$1 AND source_draft_id=$2 AND status='reversed'`, [t, draftId]))[0]?.n ?? 0); const sourceKey = options.idempotencyKey?.trim() || (earlier ? `booking-draft:${draftId}:${earlier + 1}` : `booking-draft:${draftId}`); /* A replay returns the live entry; a reversed one is never handed back as a fresh posting. */ const existing = await q<any>(tx, `SELECT id FROM journal_entries WHERE tenant_id=$1 AND source_type='booking_draft' AND source_key=$2 AND status='posted'`, [t, sourceKey]); if (existing[0]) return { entry: (await loadEntry(tx, scope, existing[0].id))!, issues: [] }; const rows = await q<any>(tx, `SELECT * FROM booking_drafts WHERE tenant_id=$1 AND id=$2`, [t, draftId]); if (!rows[0]) throw new Error('Draft not found'); const lines = await q<any>(tx, `SELECT * FROM booking_draft_lines WHERE tenant_id=$1 AND draft_id=$2 ORDER BY line_no`, [t, draftId]); const savedIssues = await q<any>(tx, `SELECT * FROM draft_validation_issues WHERE tenant_id=$1 AND draft_id=$2`, [t, draftId]); const draft = draftFromRows(rows[0], lines, savedIssues, scope); const bankLine = (await q<any>(tx, `SELECT status,linked_invoice_id,account_id,amount,type FROM bank_transactions WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, [t, draft.transactionId]))[0]; if (!bankLine) throw new Error('BANK_TRANSACTION_NOT_FOUND: Ein Buchungsentwurf ohne Bankzeile wird nicht gebucht; das ist eine freie Buchung mit Beleg.'); if (bankLine.status === 'booked' || bankLine.linked_invoice_id) throw new Error('PAYMENT_SOURCE_ALREADY_BOOKED'); const postingDate = options.postingDate ?? draft.postingDate; const p = await policy(tx, t); const fiscalYear = postingDate && isoDate(postingDate) ? await reportingFiscalYear(tx, t, postingDate) : draft.fiscalYear; const periodStatus = postingDate && isoDate(postingDate) ? await ensurePeriod(tx, scope, period(postingDate), postingDate) : 'open'; const issues = await validateDraft(tx, scope, { ...draft, postingDate, period: postingDate ? period(postingDate) : draft.period, fiscalYear }, periodStatus, p.activeChart, bankLine); if (rows[0].workflow_status !== 'approved') issues.push(issue('DRAFT_NOT_APPROVED', 'Nur freigegebene Entwürfe dürfen gebucht werden.')); if (periodStatus === 'soft_locked' && (!options.softLockOverride || !options.overrideReason?.trim())) issues.push(issue('SOFT_LOCK_OVERRIDE_REQUIRED', 'Vorläufig gesperrte Periode benötigt Freigabe und Begründung.')); if (issues.some((x) => x.blocking)) return { entry: { id: '', tenantId: t, entryNumber: 0, postingDate: postingDate ?? '', bookingText: draft.bookingText, period: draft.period, fiscalYear, status: 'posted', createdAt: now(), lines: [] }, issues }; const normalized = { ...draft, postingDate: postingDate!, period: period(postingDate!), fiscalYear }; const postingLines = await draftPostingLines(tx, t, p.activeChart, normalized.lines, postingDate!, await bankLedgerAccount(tx, t, bankLine.account_id)); /* The reversed round still owns the draft's line ids. */ const roundIds = earlier ? postingLines.map((line) => ({ ...line, id: `${line.id || randomUUID()}-r${earlier + 1}` })) : postingLines; /* A Beleg archived on the bank line is the evidence of every posting line that names none. */ const belege = await q<any>(tx, `SELECT original_filename FROM bank_transaction_documents WHERE tenant_id=$1 AND bank_transaction_id=$2 ORDER BY created_at,id`, [t, draft.transactionId]); const beleg = belege.length ? `${belege[0].original_filename}${belege.length > 1 ? ` (+${belege.length - 1})` : ''}` : undefined; const roundLines = beleg ? roundIds.map((line) => line.evidenceReference ? line : { ...line, evidenceType: 'bank_document', evidenceReference: beleg }) : roundIds; const entryId = await insertEntry(tx, scope, 'booking_draft', sourceKey, postingDate!, normalized.bookingText, roundLines, { documentDate: normalized.documentDate, reference: normalized.reference, sourceDraftId: normalized.id, softLockOverride: options.softLockOverride, overrideReason: options.overrideReason, mutation: options.mutation }); await q(tx, `UPDATE booking_drafts SET workflow_status='posted',draft_json=$1,updated_at=$2 WHERE tenant_id=$3 AND id=$4`, [JSON.stringify({ ...normalized, workflowStatus: 'posted' }), now(), t, draftId]); await q(tx, `UPDATE bank_transactions SET status='booked',updated_at=$1 WHERE tenant_id=$2 AND id=$3`, [now(), t, draft.transactionId]); return { entry: (await loadEntry(tx, scope, entryId))!, issues: [] }; }); },
   async reverseJournalEntry(scope, entryId, reason, options: ReverseJournalEntryOptions = {}) { return inTx(db, (tx) => reverseEntryInTransaction(tx, scope, entryId, reason, options)); },
@@ -2281,6 +2294,16 @@ const bankLedgerAccount = async (db: PostgresQueryable, t: string, accountId: un
   return (await mappings(db, t, p.activeChart)).bank!;
 };
 
+/** Drafts of a bank account that are not posted yet follow it to its new ledger account. */
+const moveOpenDraftBankLines = async (tx: PostgresQueryable, scope: TenantScope, accountId: string, previous: string, next: string): Promise<void> => {
+  const drafts = await q<any>(tx, `SELECT bd.transaction_id FROM booking_drafts bd JOIN bank_transactions bt ON bt.tenant_id=bd.tenant_id AND bt.id=bd.transaction_id WHERE bd.tenant_id=$1 AND bt.account_id=$2 AND bd.workflow_status<>'posted' ORDER BY bd.id`, [tenant(scope), accountId]);
+  for (const row of drafts) {
+    const draft = await getDraft(tx, scope, row.transaction_id);
+    if (!draft || !draft.lines.some((line) => line.accountNumber === previous)) continue;
+    await saveDraftTarget(tx, scope, { ...draft, lines: draft.lines.map((line) => (line.accountNumber === previous ? { ...line, accountNumber: next } : line)) });
+  }
+};
+
 /**
  * Saves a Pro bank account. Its ledger account must be a money account of the active chart (Kasse/Bank); a blank one
  * takes the bank role. When it changes, the drafts of its bank lines that are not posted yet move to the new account.
@@ -2296,28 +2319,47 @@ export const saveProServerBankAccount = async (db: PostgresQueryable, scope: Ten
   const exists = (await q<any>(tx, `SELECT 1 FROM accounts WHERE tenant_id=$1 AND id=$2`, [t, record.id]))[0];
   const previous = exists ? await bankLedgerAccount(tx, t, record.id) : undefined;
   const saved = await saveServerBankAccount(tx, { ...record, defaultSkrAccountNumber: ledgerAccount });
-  if (previous && previous !== ledgerAccount) {
-    const drafts = await q<any>(tx, `SELECT bd.transaction_id FROM booking_drafts bd JOIN bank_transactions bt ON bt.tenant_id=bd.tenant_id AND bt.id=bd.transaction_id WHERE bd.tenant_id=$1 AND bt.account_id=$2 AND bd.workflow_status<>'posted' ORDER BY bd.id`, [t, record.id]);
-    for (const row of drafts) {
-      const draft = await getDraft(tx, scope, row.transaction_id);
-      if (!draft || !draft.lines.some((line) => line.accountNumber === previous)) continue;
-      await saveDraftTarget(tx, scope, { ...draft, lines: draft.lines.map((line) => (line.accountNumber === previous ? { ...line, accountNumber: ledgerAccount } : line)) });
-    }
-  }
+  if (previous && previous !== ledgerAccount) await moveOpenDraftBankLines(tx, scope, record.id, previous, ledgerAccount);
   return saved;
 });
 
-const writeAccountingPolicy = async (tx: PostgresQueryable, scope: TenantScope, input: { activeChart: 'SKR03' | 'SKR04'; vatMethod: 'soll' | 'ist'; mutation?: AccountingMutationContext }) => { const t = tenant(scope); const before = await policy(tx, t); if (input.activeChart !== before.activeChart && (await q<any>(tx, `SELECT 1 FROM journal_entries WHERE tenant_id=$1 AND status='posted' LIMIT 1`, [t]))[0]) throw new AccountingPolicyError('ACCOUNTING_CHART_LOCKED', 'Der Kontenrahmen kann nach einer gebuchten Journalbuchung nicht mehr geändert werden.'); const stamp = now(); await q(tx, `INSERT INTO accounting_policies (tenant_id,active_chart,vat_method,period_policy,updated_at) VALUES ($1,$2,$3,'calendar_month',$4) ON CONFLICT (tenant_id) DO UPDATE SET active_chart=EXCLUDED.active_chart,vat_method=EXCLUDED.vat_method,updated_at=EXCLUDED.updated_at`, [t, input.activeChart, input.vatMethod, stamp]); await audit(tx as PostgresTransactionClient, scope, 'accounting_policy', t, 'update', 'Accounting policy changed', before, { activeChart: input.activeChart, vatMethod: input.vatMethod }, input.mutation); return policy(tx, t); };
+/**
+ * `confirmsTakeover`: the setup after the takeover of v0.4.0 data is still open. The chart of the bookings that came along
+ * was only inferred, so the user may settle it; a booking made here since then locks it as usual.
+ */
+type AccountingPolicyInput = { activeChart: 'SKR03' | 'SKR04'; vatMethod: 'soll' | 'ist'; confirmsTakeover?: boolean; mutation?: AccountingMutationContext };
+const writeAccountingPolicy = async (tx: PostgresQueryable, scope: TenantScope, input: AccountingPolicyInput) => {
+  const t = tenant(scope);
+  const before = await policy(tx, t);
+  const chartChanges = input.activeChart !== before.activeChart;
+  if (chartChanges) {
+    const since = input.confirmsTakeover ? (await q<any>(tx, `SELECT MAX(started_at) AS at FROM sqlite_import_runs WHERE tenant_id=$1 AND status='completed'`, [t]))[0]?.at ?? '' : '';
+    if ((await q<any>(tx, `SELECT 1 FROM journal_entries WHERE tenant_id=$1 AND status='posted' AND created_at>$2 LIMIT 1`, [t, since]))[0]) throw new AccountingPolicyError('ACCOUNTING_CHART_LOCKED', 'Der Kontenrahmen kann nach einer gebuchten Journalbuchung nicht mehr geändert werden.');
+  }
+  const accounts = chartChanges ? await q<any>(tx, `SELECT id,default_skr_account_number FROM accounts WHERE tenant_id=$1 ORDER BY id`, [t]) : [];
+  const previousBank = new Map<string, string>();
+  for (const account of accounts) previousBank.set(account.id, await bankLedgerAccount(tx, t, account.id));
+  await q(tx, `INSERT INTO accounting_policies (tenant_id,active_chart,vat_method,period_policy,updated_at) VALUES ($1,$2,$3,'calendar_month',$4) ON CONFLICT (tenant_id) DO UPDATE SET active_chart=EXCLUDED.active_chart,vat_method=EXCLUDED.vat_method,updated_at=EXCLUDED.updated_at`, [t, input.activeChart, input.vatMethod, now()]);
+  // A bank account keeps its own ledger account only when that is a money account of the new chart too.
+  for (const account of accounts) {
+    const own = String(account.default_skr_account_number ?? '').trim();
+    if (own && !isMoneyLedgerAccount(input.activeChart, own)) await q(tx, `UPDATE accounts SET default_skr_account_number=$1 WHERE tenant_id=$2 AND id=$3`, [(await mappings(tx, t, input.activeChart)).bank!, t, account.id]);
+    const [previous, next] = [previousBank.get(account.id)!, await bankLedgerAccount(tx, t, account.id)];
+    if (previous !== next) await moveOpenDraftBankLines(tx, scope, account.id, previous, next);
+  }
+  await audit(tx as PostgresTransactionClient, scope, 'accounting_policy', t, 'update', 'Accounting policy changed', before, { activeChart: input.activeChart, vatMethod: input.vatMethod }, input.mutation);
+  return policy(tx, t);
+};
 /**
  * The Pro settings own the user's choice of chart and Soll/Ist; the posting policy follows a changed choice in the
  * same transaction as the settings save. A chart switch after the first posting is refused (ACCOUNTING_CHART_LOCKED).
  */
-export const applyProSettingsToAccountingPolicy = async (tx: PostgresQueryable, scope: TenantScope, change: { activeChart?: 'SKR03' | 'SKR04'; vatMethod?: 'soll' | 'ist' }, mutation?: AccountingMutationContext): Promise<void> => {
+export const applyProSettingsToAccountingPolicy = async (tx: PostgresQueryable, scope: TenantScope, change: { activeChart?: 'SKR03' | 'SKR04'; vatMethod?: 'soll' | 'ist'; confirmsTakeover?: boolean }, mutation?: AccountingMutationContext): Promise<void> => {
   if (!change.activeChart && !change.vatMethod) return;
   const before = await policy(tx, tenant(scope));
   const next = { activeChart: change.activeChart ?? before.activeChart, vatMethod: change.vatMethod ?? before.vatMethod };
   if (next.activeChart === before.activeChart && next.vatMethod === before.vatMethod) return;
-  await writeAccountingPolicy(tx, scope, { ...next, mutation });
+  await writeAccountingPolicy(tx, scope, { ...next, confirmsTakeover: change.confirmsTakeover, mutation });
 };
 
 /** The id under which an OPOS payment shows on the invoice (payments_json). */
@@ -2499,6 +2541,16 @@ export const findActiveOpenItemPayment = async (db: PostgresQueryable, scope: Te
 /** The credit a Storno or Gutschrift of a paid invoice left for the customer, while it is not paid out. */
 const correctionCreditOf = async (db: PostgresQueryable, t: string, invoiceId: string): Promise<any> =>
   (await q<any>(db, `SELECT oi.* FROM open_items oi JOIN invoices c ON c.tenant_id=oi.tenant_id AND c.id=oi.source_id WHERE oi.tenant_id=$1 AND oi.source_type='outgoing_invoice' AND c.source_document_id=$2 AND oi.residual_amount < 0 ORDER BY oi.created_at LIMIT 1 FOR UPDATE OF oi`, [t, invoiceId]))[0];
+
+/**
+ * An invoice v0.4.0 issued: that version kept invoices out of the journal and booked the income with the bank line, so
+ * this one has neither entry nor open item. Its payments and corrections stay on the invoice; posting them would settle
+ * a receivable, or take back income and VAT, that the books never had.
+ */
+export const isInvoiceOutsideJournal = async (db: PostgresQueryable, scope: TenantScope, invoiceId: string): Promise<boolean> => {
+  const row = (await q<any>(db, `SELECT status,accounting_status FROM invoices WHERE tenant_id=$1 AND id=$2`, [tenant(scope), invoiceId]))[0];
+  return scope.product === 'pro' && row?.accounting_status === 'unposted' && row.status !== 'draft';
+};
 
 const debtorItemOfInvoice = async (db: PostgresQueryable, t: string, invoiceId: string): Promise<any> => {
   const item = (await q<any>(db, `SELECT * FROM open_items WHERE tenant_id=$1 AND source_type='outgoing_invoice' AND source_id=$2 FOR UPDATE`, [t, invoiceId]))[0];

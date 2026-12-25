@@ -22,6 +22,7 @@ import {
 import {
   createPostgresBillingDependencies,
   createPostgresProAccountingRepository,
+  isInvoiceOutsideJournal,
   reverseAssetSaleInTransaction,
   sha256Hex,
   stableStringify,
@@ -171,15 +172,17 @@ export const lockChainSource = async (
 /**
  * The opening posting step of POST /invoices: post a finalized, open billing
  * document inside the surrounding transaction and fail the transaction when
- * the posting is not ready.
+ * the posting is not ready. The correction of an invoice outside the journal
+ * stays outside with it.
  */
 export const postOpenedBillingDocument = async (
   transaction: ServerDatabaseSession,
   scope: TenantScope,
-  invoice: { id: string },
+  invoice: Pick<Invoice, 'id' | 'documentKind' | 'sourceDocumentId'>,
   reservationId: string,
   mutation: MutationContext,
 ): Promise<void> => {
+  if (invoice.sourceDocumentId && ['credit_note', 'cancellation_invoice'].includes(invoice.documentKind ?? '') && await isInvoiceOutsideJournal(transaction, scope, invoice.sourceDocumentId)) return;
   const posted = await createPostgresProAccountingRepository(transaction).postOutgoingInvoice(
     scope,
     invoice.id,

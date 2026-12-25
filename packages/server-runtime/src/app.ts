@@ -1011,6 +1011,7 @@ const registerBillingRoutes = (app: FastifyInstance, product: 'lite' | 'pro', pr
           await applyProSettingsToAccountingPolicy(transaction, session.scope, {
             activeChart: after.businessReportingProfile?.chart !== before?.businessReportingProfile?.chart ? after.businessReportingProfile?.chart : undefined,
             vatMethod: after.legal.taxAccountingMethod !== before?.legal.taxAccountingMethod ? after.legal.taxAccountingMethod : undefined,
+            confirmsTakeover: !before?.onboardingCompleted,
           }, createMutationContext(session, body.reason));
         }
         await saveServerSettings(transaction, {

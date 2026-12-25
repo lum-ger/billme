@@ -3,6 +3,11 @@
 ## Unreleased
 
 - Die Desktop-Apps übernehmen die SQLite-Daten aus v0.4.0 beim ersten Start selbst. Die alte Datei wird nur gelesen, eine Kopie landet unter `backups/`, und ein gescheiterter Import startet die App nicht leer, sondern zeigt den Fehler. Danach öffnet sich einmal die Einrichtung zum Bestätigen von Rechtsform und Kontenrahmen.
+- Pro übernimmt auch Daten mit echten Buchungen aus v0.4.0 richtig:
+  - Bankkonten, die dort immer auf 1200 standen, buchen auf dem Bankkonto des gewählten Rahmens (SKR04: 1800 statt „Forderungen“), offene Entwürfe ziehen mit. Die Einrichtung schlägt den Rahmen vor, zu dem die Buchungen passen, und kann ihn trotz übernommener Buchungen noch festlegen; die erste neue Buchung sperrt ihn wie gewohnt.
+  - Bankzeilen, die v0.4.0 „gebucht“ nannte, obwohl sie nie ins Journal kamen, sind wieder offen. Zeilen, die kurz vor dem Update importiert wurden, fehlen in der Buchhaltung nicht mehr, zurückgenommene Importe tauchen dort nicht auf.
+  - Eine übernommene Buchung lässt sich stornieren und neu kontieren; „Neu kontieren“ setzt die Bankseite auf das heutige Konto des Bankkontos.
+  - Rechnungen aus v0.4.0 stehen nicht im Journal. Zahlungen und Bankzuordnung lassen sich trotzdem erfassen, und ihr Storno bucht keinen negativen Erlös mehr. Der Erlös entsteht wie bisher mit der Bankzeile; die EÜR zählt jede Zahlung einmal.
 - Ein zweiter Start holt das offene Fenster nach vorn, statt dieselbe Datenbank ein zweites Mal zu öffnen. Startfehler erscheinen als Dialog mit Pfad zum Protokoll, und die Protokolle liegen im Datenverzeichnis der App.
 - Mahnungen fordern die Pauschale von 40 € und Verzugszinsen nur dort, wo § 288 BGB sie erlaubt.
 - Pro: Die 10-Tage-Regel (§ 11 EStG) gilt jetzt auch hier. Bankumsätze lassen sich unter „Buchen“ als regelmäßig wiederkehrend markieren. Die EÜR lässt sich für jedes Jahr ab 2025 öffnen; ein Jahr ohne eigenes Formular rechnet vorläufig auf dem neuesten.

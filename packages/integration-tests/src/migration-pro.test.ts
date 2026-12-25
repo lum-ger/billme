@@ -175,6 +175,171 @@ describe('starting Billme Pro on the data of 0.4.0', () => {
   });
 });
 
+/** An open invoice over 119 € as 0.4.0 stored it, and a bank line over the same amount. */
+const legacyInvoiceSql = (id: string, number: string) => `
+  INSERT INTO invoices (id,client_id,client_number,number,client,client_email,client_address,date,due_date,service_period,tax_mode,tax_snapshot_json,amount,status,dunning_level,created_at,updated_at)
+    VALUES ('${id}','c2','KD-0002','${number}','Kunde','kunde@kunde.example','Weg 1','2026-06-20','2026-07-04','2026-06','standard_vat',
+      '{"vatRateApplied":19,"vatAmount":19,"netAmount":100,"grossAmount":119,"einvoiceCategoryCode":"S","label":"Regelbesteuerung","vatBreakdown":[{"rate":19,"netAmount":100,"vatAmount":19}]}',119,'open',0,'2026-06-20','2026-06-20');
+  INSERT INTO invoice_items (invoice_id,position,description,tax_rate,quantity,price,total) VALUES ('${id}',0,'Beratung',19,1,100,100);`;
+const legacyBankLineSql = (id: string) => `
+  INSERT INTO transactions (id,account_id,date,amount,type,counterparty,purpose,status) VALUES ('${id}','acc1','2026-07-01',119,'income','Kunde','Zahlung','booked');
+  INSERT INTO bank_transactions (id,tenant_id,account_id,date,amount,type,counterparty,purpose,status,source_transaction_id,created_at,updated_at)
+    VALUES ('${id}','default','acc1','2026-07-01',119,'income','Kunde','Zahlung','booked','${id}','2026-07-01','2026-07-01');`;
+
+/**
+ * 0.4.0 wrote 1200 on every bank account, the bank of SKR03, while suggestions, tax and AfA came from SKR04, where
+ * 1200 is "Forderungen aus Lieferungen und Leistungen".
+ */
+describe('taking over bookings 0.4.0 made on accounts of both charts', () => {
+  const roots: string[] = [];
+  const open: ProHarness[] = [];
+  const start = async (label: string, extraSql = '') => {
+    const { root } = await createV040Profile(roots, extraSql);
+    const h = await startPro(null, label, root);
+    open.push(h);
+    return h;
+  };
+  const chooseChart = async (h: ProHarness, chart: 'SKR03' | 'SKR04') => {
+    const settings = (await h.api.settings.get())!;
+    await h.api.settings.set({ settings: {
+      ...settings, onboardingCompleted: true, onboardingDraftSaved: false,
+      businessReportingProfile: { ...settings.businessReportingProfile!, chart },
+    } });
+  };
+  const bankLine = async (h: ProHarness, transactionId: string) => {
+    const draft = (await h.api.pro.getDraftByTransactionId({ transactionId }))!;
+    const line = draft.lines.find((entry) => entry.creditAmount > 0)!;
+    return [line.accountNumber, draft.validationIssues.some((issue) => issue.code === 'BANK_LINE_MISMATCH')];
+  };
+  const openBankLine = 'imported-out';
+  after(async () => {
+    await Promise.all(open.map((h) => h.close({ keepData: true })));
+    await Promise.all(roots.map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+
+  test('a bank account books on the bank of the chart, never on Forderungen; an account the user chose stays', async () => {
+    const h = await start('migration-pro-bank', "UPDATE accounts SET default_skr_account_number='1810' WHERE id='acc2';");
+    const accounts = await h.api.accounts.list();
+    assert.deepEqual(accounts.map((account) => [account.id, account.defaultSkrAccountNumber]).sort(), [['acc1', '1800'], ['acc2', '1810'], ['acc3', '1800']]);
+    assert.deepEqual(await bankLine(h, openBankLine), ['1800', false]);
+    // What is posted is posted: the journal keeps the numbers 0.4.0 wrote.
+    const entries = await h.api.pro.listJournalEntries({} as never);
+    assert.ok(entries.some((entry) => entry.lines.some((line) => line.accountNumber === '1200')));
+  });
+
+  test('the setup can still settle the chart although bookings came along, and only once', async () => {
+    const h = await start('migration-pro-chart', "UPDATE accounts SET default_skr_account_number='1810' WHERE id='acc2';");
+    await chooseChart(h, 'SKR03');
+    assert.equal((await h.raw('GET', '/accounting/policy')).body.activeChart, 'SKR03');
+    assert.deepEqual(await bankLine(h, openBankLine), ['1200', false]);
+    // 1810 is no money account in SKR03.
+    assert.ok((await h.api.accounts.list()).every((account) => account.defaultSkrAccountNumber === '1200'));
+    // An account only SKR04 has keeps its name, so the booking stays readable.
+    const accounts = await h.api.pro.listLedgerAccounts({ chart: 'SKR03', search: '3726' } as never);
+    assert.match(accounts.find((account) => account.accountNumber === '3726')?.name ?? '', /Bauabzugsbetrag|Finanz/);
+    await assert.rejects(() => chooseChart(h, 'SKR04'), /Kontenrahmen kann nach einer gebuchten/);
+  });
+
+  test('a bank line 0.4.0 called booked without a journal entry is open and can be booked; what is in the journal stays booked', async () => {
+    const h = await start('migration-pro-open');
+    const lines = await h.api.pro.listBankTransactions();
+    assert.deepEqual(lines.filter((line) => line.status === 'booked').map((line) => line.id).sort(), ['reserved-account', 't13', 't14']);
+    assert.ok(lines.every((line) => line.status === 'booked' || !line.linkedInvoiceId));
+    // Its Storno opened this line again, on the bank of the chart.
+    const reversed = (await h.api.pro.getDraftByTransactionId({ transactionId: 'imported-in' }))!;
+    assert.deepEqual([reversed.workflowStatus, reversed.lines.map((line) => line.accountNumber)], ['reversed', ['1800', '9000']]);
+
+    // 0.4.0 made this draft itself, as "posted". It is proposed afresh, on accounts of the chart and with its tax.
+    const draft = (await h.api.pro.getDraftByTransactionId({ transactionId: 't9' }))!;
+    assert.deepEqual([draft.workflowStatus, draft.lines.map((line) => line.accountNumber)], ['imported', ['1800', '4400']]);
+    await h.api.pro.saveDraft({ draft: { ...draft, workflowStatus: 'suggested', lines: draft.lines.map((line) => (line.creditAmount > 0 ? { ...line, taxCaseKey: 'DE_STD_19' } : line)) } });
+    for (const action of ['submit_for_review', 'approve'] as const) await h.api.pro.dispatchDraftAction({ transactionId: 't9', action });
+    const { entry, issues } = await h.api.pro.postDraft({ draftId: draft.id });
+    assert.deepEqual(issues.filter((issue) => issue.blocking), []);
+    assert.deepEqual(entry.lines.map((line) => [line.accountNumber, line.debitAmount, line.creditAmount]), [['1800', 2200, 0], ['4400', 0, 1848.74], ['3806', 0, 351.26]]);
+    assert.equal((await h.api.pro.listBankTransactions()).find((line) => line.id === 't9')!.status, 'booked');
+    // A booking made in this version locks the chart as usual, even before the setup is finished.
+    await assert.rejects(() => chooseChart(h, 'SKR03'), /Kontenrahmen kann nach einer gebuchten/);
+  });
+
+  test('a booking 0.4.0 put on Forderungen can be reversed and booked again on the bank', async () => {
+    const h = await start('migration-pro-storno');
+    const act = (action: 'create_correction' | 'submit_for_review' | 'approve') => h.api.pro.dispatchDraftAction({ transactionId: 't13', action });
+    const wrong = (await h.api.pro.listJournalEntries({})).find((entry) => entry.sourceDraftId === 'draft-t13')!;
+    assert.deepEqual(wrong.lines.map((line) => line.accountNumber), ['1375', '1200']);
+    await h.api.pro.reverseJournalEntry({ entryId: wrong.id, reason: 'Bankseite auf Forderungen gebucht' });
+    assert.equal((await h.api.pro.getDraftByTransactionId({ transactionId: 't13' }))!.workflowStatus, 'reversed');
+    assert.equal((await h.api.pro.listBankTransactions()).find((line) => line.id === 't13')!.status, 'pending');
+    const corrected = await act('create_correction');
+    assert.deepEqual([corrected.lines.map((line) => line.accountNumber), corrected.validationIssues], [['1375', '1800'], []]);
+    await h.api.pro.saveDraft({ draft: { ...corrected, workflowStatus: 'suggested' } });
+    await act('submit_for_review');
+    await act('approve');
+    const { entry } = await h.api.pro.postDraft({ draftId: 'draft-t13' });
+    assert.deepEqual(entry.lines.map((line) => line.accountNumber), ['1375', '1800']);
+    // The Storno of 0.4.0 is known as one: it is no booking that could be reversed or checked.
+    assert.equal((await h.api.pro.listJournalEntries({})).find((candidate) => candidate.entryNumber === 5)!.sourceType, 'reversal');
+  });
+
+  test('the setup proposes the chart the bookings fit', async () => {
+    const h = await start('migration-pro-vote', "DROP TRIGGER journal_lines_no_update; UPDATE journal_lines SET account_number='4980' WHERE account_number IN ('3726','1375');");
+    assert.equal((await h.api.settings.get())!.businessReportingProfile!.chart, 'SKR03');
+    assert.equal((await h.raw('GET', '/accounting/policy')).body.activeChart, 'SKR03');
+  });
+
+  test('bank lines imported right before the update are in the accounting inbox; a rolled-back import is not', async () => {
+    const h = await start('migration-pro-fresh-import', `
+      INSERT INTO transactions (id,account_id,date,amount,type,counterparty,purpose,status) VALUES ('fresh','acc1','2026-07-03',-42.5,'expense','Bahn','Ticket','booked');
+      UPDATE transactions SET deleted_at='2026-07-03T00:00:00Z' WHERE id IN ('t10','t14');`);
+    const lines = await h.api.pro.listBankTransactions();
+    assert.deepEqual(lines.filter((line) => line.id === 'fresh').map((line) => [line.date, line.amount, line.type, line.status, line.sourceTransactionId]), [['2026-07-03', -42.5, 'expense', 'pending', 'fresh']]);
+    assert.equal((await h.api.pro.getDraftByTransactionId({ transactionId: 'fresh' }))!.lines.some((line) => line.accountNumber === '1800' && line.creditAmount === 42.5), true);
+    // t14 is in the journal: its line stays, whatever happened to the import.
+    assert.deepEqual(lines.map((line) => line.id).filter((id) => ['t10', 't14'].includes(id)), ['t14']);
+  });
+
+  test('an invoice 0.4.0 issued is not in the journal: its payments and corrections post nothing, the bank line books the income', async () => {
+    const h = await start('migration-pro-invoices', `${['paid', 'linked', 'cancelled', 'credited'].map((id, index) => legacyInvoiceSql(`old-${id}`, `RE-2026-0${index + 1}0`)).join('')}${legacyBankLineSql('old-line')}`);
+    const invoice = async (id: string) => (await h.api.invoices.list()).find((entry) => entry.id === id)!;
+    const entries = async () => (await h.api.pro.listJournalEntries({})).length;
+    const before = await entries();
+    const date = '2026-07-01';
+
+    const payment = { id: 'payment-old', date, amount: 119, method: 'Überweisung' };
+    assert.equal((await h.raw('POST', '/invoices/old-paid/payments', { payment, reason: 'Zahlungseingang' })).status, 200);
+    assert.equal((await invoice('old-paid')).status, 'paid');
+    assert.equal((await h.raw('POST', '/invoices/old-paid/payments/payment-old/reverse', { expectedPayment: payment, reason: 'Falsche Rechnung' })).status, 200);
+    assert.deepEqual([(await invoice('old-paid')).status, (await invoice('old-paid')).payments], ['open', []]);
+
+    const line = async () => (await h.api.pro.listBankTransactions()).find((entry) => entry.id === 'old-line')!.status;
+    await h.api.transactions.link({ transactionId: 'old-line', invoiceId: 'old-linked' });
+    assert.deepEqual([(await invoice('old-linked')).status, await line()], ['paid', 'pending']);
+    await h.api.transactions.unlink({ transactionId: 'old-line' });
+    assert.deepEqual([(await invoice('old-linked')).status, (await invoice('old-linked')).payments, await line()], ['open', [], 'pending']);
+    // 0.4.0 gave the payment of a linked line an id of its own; taken over, taking the link back finds it as well.
+    await h.api.transactions.unlink({ transactionId: 'imported-in' });
+    assert.deepEqual([(await invoice('invoice-numbered')).status, (await invoice('invoice-numbered')).payments], ['open', []]);
+
+    // A Storno in the journal would take back income and VAT the journal never had.
+    await h.api.documents.chainIssue({ operation: 'correction', id: 'old-storno', invoiceId: 'old-cancelled', kind: 'cancellation_invoice', date, dueDate: date, reason: 'Storno' });
+    assert.equal((await invoice('old-cancelled')).status, 'cancelled');
+    await h.api.documents.chainIssue({ operation: 'correction', id: 'old-credit', invoiceId: 'old-credited', kind: 'credit_note', amount: 19, date, dueDate: date, reason: 'Nachlass' });
+    assert.equal(await entries(), before);
+  });
+
+  test('the bank list and the EÜR still know the invoice an open line pays', async () => {
+    const h = await start('migration-pro-eur', `${legacyInvoiceSql('old-typed', 'RE-2026-010')} UPDATE invoices SET status='paid' WHERE id='old-typed'; INSERT INTO invoice_payments (id,invoice_id,date,amount,method) VALUES ('typed','old-typed','2026-07-02',119,'Bar');`);
+    const settings = (await h.api.settings.get())!;
+    await h.api.settings.set({ settings: { ...settings, onboardingCompleted: true, onboardingDraftSaved: false, businessReportingProfile: { jurisdiction: 'DE', legalForm: 'sole_proprietor', profitDetermination: 'eur', fiscalYearStart: '01-01', vatMethod: 'soll' } } });
+    assert.equal((await h.api.transactions.list({})).find((line) => line.id === 'imported-in')?.linkedInvoiceId, 'invoice-numbered');
+    const items = await h.api.eur.listItems({ taxYear: 2026 });
+    assert.equal(items.find((item) => item.sourceId === 'imported-in')?.linkedViaInvoice, true);
+    assert.equal(items.filter((item) => item.amountGross === 3450.5).length, 1);
+    // A payment typed in on the invoice has no bank line; it is income all the same, net as the invoice says.
+    assert.deepEqual(items.filter((item) => item.amountGross === 119 && item.flowType === 'income').map((item) => [item.date, item.amountNet, item.sourceType]), [['2026-07-02', 100, 'invoice']]);
+  });
+});
+
 test('data that cannot be taken over keeps the app closed, names the reason and leaves the old file alone', async () => {
   const roots: string[] = [];
   try {

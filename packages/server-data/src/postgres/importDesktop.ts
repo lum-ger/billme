@@ -19,6 +19,7 @@ import {
 import { withPostgresTransaction, type PostgresTransactionClient } from './connection.js';
 import { schema, tryCreateDrizzle } from './drizzle.js';
 import { runPostgresMigrations } from './migrations.js';
+import { BANK_ACCOUNT_DEFAULT, isMoneyLedgerAccount } from '@billme/accounting-shared';
 import { CANONICAL_LEDGER_ACCOUNTS, CANONICAL_TAX_CASES } from './canonicalCatalog.js';
 import { addDays, assertReadable, isLegacyEmailUsable, legacyDay, legacyOptionalDay, legacyText, withLegacyReportingProfile } from './legacyDesktopValues.js';
 import { importRawTenantRows, restoreIncomingInvoiceAccountingRows } from './oposImport.js';
@@ -575,6 +576,15 @@ const loadInvoices = (db: SqliteDatabaseType, tenantId: string, clientId: Client
   const itemsByInvoice = new Map<string, SqliteInvoiceItemRow[]>();
   const paymentsByInvoice = new Map<string, SqliteInvoicePaymentRow[]>();
   for (const row of itemRows) { const list = itemsByInvoice.get(row.invoice_id) ?? []; list.push(row); itemsByInvoice.set(row.invoice_id, list); }
+  // v0.4.0 gave the payment of a linked bank line a random id. The id this version derives from the line is how it knows
+  // the two are one payment: when the link is taken back, and so that the EÜR counts the money once.
+  const linkedLines = tableExists(db, 'transactions') ? db.prepare("SELECT id, linked_invoice_id, date, amount FROM transactions WHERE linked_invoice_id<>'' ORDER BY id").all() as Array<{ id: string; linked_invoice_id: string; date: string; amount: number }> : [];
+  const derived = new Set(paymentRows.map((row) => row.id));
+  for (const line of linkedLines) {
+    const id = `transaction-payment:${line.id}`;
+    const payment = derived.has(id) ? undefined : paymentRows.find((row) => row.invoice_id === line.linked_invoice_id && row.date === line.date && row.amount === line.amount && !row.id.startsWith('transaction-payment:'));
+    if (payment) payment.id = id;
+  }
   for (const row of paymentRows) { const list = paymentsByInvoice.get(row.invoice_id) ?? []; list.push(row); paymentsByInvoice.set(row.invoice_id, list); }
   return rows.map((row) => { const date = legacyDay(row.date, legacyDay(row.created_at, today())); return {
     invoice: assertReadable(invoiceSchema, { kind: 'invoice', id: row.id, tenantId, clientId: clientId(row.client_id), clientNumber: row.client_number ?? undefined, projectId: row.project_id ?? undefined, number: row.number, documentKind: row.document_kind ?? 'invoice', sourceDocumentId: row.source_document_id ?? undefined, rootDocumentId: row.root_document_id ?? (row.document_kind === 'order_confirmation' || row.document_kind === 'delivery_note' ? undefined : row.id), revisionOfId: row.revision_of_id ?? undefined, revisionNumber: row.revision_number ?? 0, client: legacyText(row.client, 'Unbekannt'), clientEmail: row.client_email, clientAddress: row.client_address ?? undefined, billingAddress: parseJson(row.billing_address_json, undefined), shippingAddress: parseJson(row.shipping_address_json, undefined), taxMode: row.tax_mode ?? DEFAULT_TAX_MODE, taxMeta: parseJson(row.tax_meta_json ?? null, undefined), taxSnapshot: parseJson(row.tax_snapshot_json ?? null, undefined), date, dueDate: legacyDay(row.due_date, addDays(date, termsDays)), servicePeriod: row.service_period ?? undefined, amount: row.amount, status: row.status, dunningLevel: row.dunning_level, items: (itemsByInvoice.get(row.id) ?? []).map((item) => billingLineItemSchema.parse({ description: item.description, quantity: item.quantity, price: item.price, total: item.total, articleId: item.article_id ?? undefined, category: item.category ?? undefined, taxRate: item.tax_rate ?? undefined, ...parseJson(item.line_meta_json ?? null, {}) })), payments: (paymentsByInvoice.get(row.id) ?? []).map((payment) => ({ id: payment.id, date: legacyDay(payment.date, date), amount: payment.amount, method: legacyText(payment.method, 'Unbekannt') })), history: [], createdAt: row.created_at || undefined, updatedAt: row.updated_at || undefined } as Invoice, `Rechnung ${row.number || row.id}`),
@@ -963,14 +973,98 @@ const validateCanonicalGlobalCatalog = async (
 type Chart = 'SKR03' | 'SKR04';
 
 /**
- * The chart the source booked on. v0.4.0 had no setting for it: bank, tax and depreciation accounts came from the chart
- * with more accounts in the shipped file, which is SKR04. Taking it for SKR03 would give every booking another meaning.
+ * The chart the bookings fit, as a proposal for the setup. v0.4.0 had no setting for it: suggestions, tax and
+ * depreciation came from the chart with more accounts in the shipped file (SKR04), the account picker offered SKR03. So
+ * the accounts only one chart has decide; without any the shipped file does.
  */
 const sourceChart = (db: SqliteDatabaseType): Chart => {
   const policy = tableExists(db, 'accounting_policies') ? db.prepare('SELECT active_chart FROM accounting_policies LIMIT 1').get() as { active_chart?: string } | undefined : undefined;
   if (policy?.active_chart === 'SKR03' || policy?.active_chart === 'SKR04') return policy.active_chart;
-  const counts = loadLedgerAccounts(db).reduce((sum, row) => { sum[row.chart as Chart] += 1; return sum; }, { SKR03: 0, SKR04: 0 });
+  const shipped = loadLedgerAccounts(db);
+  const known = new Set([
+    ...CANONICAL_LEDGER_ACCOUNTS.map((row) => `${row.chart}:${row.accountNumber}`),
+    ...shipped.map((row) => `${row.chart}:${row.account_number}`),
+  ]);
+  const booked = { SKR03: 0, SKR04: 0 };
+  const lines = tableExists(db, 'journal_lines') ? db.prepare('SELECT account_number FROM journal_lines').all() as Array<{ account_number: string }> : [];
+  for (const { account_number: number } of lines) {
+    const [skr03, skr04] = [known.has(`SKR03:${number}`), known.has(`SKR04:${number}`)];
+    if (skr03 !== skr04) booked[skr03 ? 'SKR03' : 'SKR04'] += 1;
+  }
+  if (booked.SKR03 !== booked.SKR04) return booked.SKR03 > booked.SKR04 ? 'SKR03' : 'SKR04';
+  const counts = shipped.reduce((sum, row) => { sum[row.chart as Chart] += 1; return sum; }, { SKR03: 0, SKR04: 0 });
   return counts.SKR03 >= counts.SKR04 ? 'SKR03' : 'SKR04';
+};
+
+/**
+ * v0.4.0 put 1200, the bank of SKR03, on every bank account. In SKR04 that is "Forderungen aus Lieferungen und
+ * Leistungen": a number that is no money account of the chart becomes the bank of the chart.
+ */
+const moneyAccountOf = (chart: Chart, number: string | null | undefined): string =>
+  number && isMoneyLedgerAccount(chart, number) ? number : BANK_ACCOUNT_DEFAULT[chart];
+
+/** The bank lines in the drafts of `open` bank transactions, with the account their bank account books on now. */
+const openDraftBankLines = (db: SqliteDatabaseType, chart: Chart, open: ReadonlySet<string>): Map<string, string> => {
+  if (!['booking_drafts', 'booking_draft_lines', 'bank_transactions', 'accounts'].every((table) => tableExists(db, table))) return new Map();
+  const rows = db.prepare(`SELECT l.id, b.id AS bank, a.default_skr_account_number AS own
+    FROM booking_draft_lines l JOIN booking_drafts d ON d.id=l.draft_id JOIN bank_transactions b ON b.id=d.transaction_id JOIN accounts a ON a.id=b.account_id
+    WHERE l.account_number IN ('1200', a.default_skr_account_number)
+      AND CASE WHEN b.type='income' THEN l.debit_amount ELSE l.credit_amount END > 0`).all() as Array<{ id: string; bank: string; own: string | null }>;
+  return new Map(rows.filter((row) => open.has(row.bank)).map((row) => [row.id, moneyAccountOf(chart, row.own)]));
+};
+
+/**
+ * Bank lines that are not in the journal. v0.4.0 called every imported line "booked" as soon as the bank had, and made
+ * its draft itself as "posted", without an entry. Here "booked" means "in the journal" and closes the line for good, so
+ * these lines come over as open, and such a draft, which nobody could edit, is left to be proposed afresh. A line whose
+ * import was rolled back is `removed`, as a rollback does here: v0.4.0 only marked the imported row.
+ */
+type OpenBankLines = { transactions: Set<string>; removed: Set<string>; drafts: Map<string, 'reversed' | 'dropped'> };
+const loadOpenBankLines = (db: SqliteDatabaseType, product: ServerProduct): OpenBankLines => {
+  if (product !== 'pro' || !['transactions', 'bank_transactions', 'booking_drafts', 'journal_entries'].every((table) => tableExists(db, table))) return { transactions: new Set(), removed: new Set(), drafts: new Map() };
+  const settled = tableExists(db, 'open_item_payments') ? "AND NOT EXISTS (SELECT 1 FROM open_item_payments p WHERE p.source_type='bank_transaction' AND p.source_id=b.id AND p.status<>'reversed')" : '';
+  const rows = db.prepare(`SELECT b.id, d.id AS draft, d.workflow_status AS status, COALESCE(t.deleted_at,'')<>'' AS deleted, EXISTS (SELECT 1 FROM journal_entries e WHERE e.source_draft_id=d.id) AS reversed
+    FROM bank_transactions b LEFT JOIN booking_drafts d ON d.transaction_id=b.id LEFT JOIN transactions t ON t.id=b.source_transaction_id
+    WHERE NOT EXISTS (SELECT 1 FROM journal_entries e JOIN booking_drafts own ON own.id=e.source_draft_id WHERE own.transaction_id=b.id AND e.status='posted') ${settled}`)
+    .all() as Array<{ id: string; draft: string | null; status: string | null; deleted: number; reversed: number }>;
+  const removed = (row: typeof rows[number]) => Boolean(row.deleted) && !row.reversed;
+  return {
+    transactions: new Set(rows.map((row) => row.id)),
+    removed: new Set(rows.filter(removed).map((row) => row.id)),
+    drafts: new Map(rows.filter((row) => row.draft && (row.status === 'posted' || removed(row))).map((row) => [row.draft!, row.reversed ? 'reversed' : 'dropped'])),
+  };
+};
+
+/** Imported lines v0.4.0 had not copied to the accounting yet: it did that at the next start, which is this one. */
+const loadUncopiedBankLines = (db: SqliteDatabaseType, tenantId: string): ServerBankTransactionRecord[] => {
+  const known = new Set(loadBankTransactions(db, tenantId).map((row) => row.sourceTransactionId ?? row.id));
+  const stamp = new Date().toISOString();
+  return loadTransactions(db, tenantId).filter((row) => !row.deletedAt && !known.has(row.id)).map((row) => ({
+    id: row.id, tenantId, accountId: row.accountId, date: row.date, amount: row.amount, type: row.amount >= 0 ? 'income' : 'expense', counterparty: row.counterparty, purpose: row.purpose,
+    status: 'pending', sourceTransactionId: row.id, createdAt: stamp, updatedAt: stamp,
+  }));
+};
+
+/**
+ * v0.4.0 kept no source on a journal entry. Without one a Storno would leave the draft "posted" and the bank line closed,
+ * so an entry gets the source this version writes: its draft (one key per round, see postDraft) or the entry it reverses.
+ */
+const loadJournalEntriesWithSource = (db: SqliteDatabaseType, tenantId: string): ServerJournalEntryRecord[] => {
+  const entries = loadJournalEntries(db, tenantId);
+  const drafts = new Set(tableExists(db, 'booking_drafts') ? (db.prepare('SELECT id FROM booking_drafts').all() as Array<{ id: string }>).map((row) => row.id) : []);
+  const reversedBy = new Map(entries.filter((entry) => entry.status === 'reversed' && entry.reversedEntryId).map((entry) => [entry.reversedEntryId!, entry.id]));
+  const rounds = new Map<string, number>();
+  const sources = new Map<string, Pick<ServerJournalEntryRecord, 'sourceType' | 'sourceKey'>>();
+  for (const entry of [...entries].sort((left, right) => left.entryNumber - right.entryNumber)) {
+    if (entry.sourceType) continue;
+    if (reversedBy.has(entry.id)) sources.set(entry.id, { sourceType: 'reversal', sourceKey: `reversal:${reversedBy.get(entry.id)}` });
+    else if (entry.sourceDraftId && drafts.has(entry.sourceDraftId)) {
+      const round = (rounds.get(entry.sourceDraftId) ?? 0) + 1;
+      rounds.set(entry.sourceDraftId, round);
+      sources.set(entry.id, { sourceType: 'booking_draft', sourceKey: `booking-draft:${entry.sourceDraftId}${round > 1 ? `:${round}` : ''}` });
+    }
+  }
+  return entries.map((entry) => ({ ...entry, ...sources.get(entry.id) }));
 };
 
 /** Account numbers the source books on or points to. */
@@ -988,20 +1082,23 @@ const usedAccountNumbers = (db: SqliteDatabaseType): Set<string> => {
 /**
  * The chart itself is not imported: the catalogue of this version (DATEV 2025) is the authority, also for names, which
  * v0.4.0 took from a PDF extraction. Accounts it does not have become own accounts of the tenant, so nothing booked on
- * them loses its name: those the user added, and shipped ones in use. The v0.4.0 account picker offered SKR03 whatever
- * the active chart was, so a used number can come from the other chart.
+ * them loses its name: those the user added, and shipped ones in use. A used number can come from either chart and the
+ * setup may still settle on the other one, so both charts get it.
  */
-const importOwnLedgerAccounts = async (client: ImportQueryable, sqliteDb: SqliteDatabaseType, tenantId: string, activeChart: Chart): Promise<number> => {
+const importOwnLedgerAccounts = async (client: ImportQueryable, sqliteDb: SqliteDatabaseType, tenantId: string): Promise<number> => {
   const catalogue = new Set(CANONICAL_LEDGER_ACCOUNTS.map((row) => `${row.chart}:${row.accountNumber}`));
   const source = loadLedgerAccounts(sqliteDb);
   const names = new Map(source.map((row) => [`${row.chart}:${row.account_number}`, row.name]));
-  const otherChart: Chart = activeChart === 'SKR03' ? 'SKR04' : 'SKR03';
   const own = new Map<string, { chart: Chart; accountNumber: string; name: string }>();
   const add = (chart: Chart, accountNumber: string, name: string | undefined) => {
     if (name && !catalogue.has(`${chart}:${accountNumber}`)) own.set(`${chart}:${accountNumber}`, { chart, accountNumber, name });
   };
   for (const row of source) if (!/skr-kontenrahmen\.sqlite$/.test(row.source ?? '')) add(row.chart as Chart, row.account_number, row.name);
-  for (const number of usedAccountNumbers(sqliteDb)) add(activeChart, number, names.get(`${activeChart}:${number}`) ?? names.get(`${otherChart}:${number}`));
+  for (const number of usedAccountNumbers(sqliteDb)) {
+    const [skr03, skr04] = [names.get(`SKR03:${number}`), names.get(`SKR04:${number}`)];
+    add('SKR03', number, skr03 ?? skr04);
+    add('SKR04', number, skr04 ?? skr03);
+  }
   const stamp = new Date().toISOString();
   for (const account of own.values()) {
     await requireImportDrizzle(client).insert(schema.tenantLedgerAccounts).values({ tenantId, ...account, active: true, createdAt: stamp, updatedAt: stamp });
@@ -1118,13 +1215,17 @@ export const importDesktopSqliteToServerDatabase = async (options: DesktopSqlite
         await assertNoCrossTenantIdentityCollisions(client, sqliteDb, tenantId);
         await validateCanonicalGlobalCatalog(client, sqliteDb);
         const chart = sourceChart(sqliteDb);
-        counts.ledgerAccounts += await importOwnLedgerAccounts(client, sqliteDb, tenantId, chart);
+        counts.ledgerAccounts += await importOwnLedgerAccounts(client, sqliteDb, tenantId);
         const storedSettingsJson = loadSettingsJson(sqliteDb);
         const settingsJson = storedSettingsJson && withLegacyReportingProfile(storedSettingsJson, options.product, chart);
         if (settingsJson) await saveServerSettings(repositoryClient, { tenantId, settingsJson, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
         for (const reservation of loadNumberReservations(sqliteDb, tenantId)) { await saveServerNumberReservation(repositoryClient, reservation); counts.numberReservations += 1; }
         for (const article of loadArticles(sqliteDb, tenantId)) { await saveServerArticle(repositoryClient, article); counts.articles += 1; }
-        for (const account of loadAccounts(sqliteDb, tenantId)) { await saveServerBankAccount(repositoryClient, account); counts.accounts += 1; }
+        for (const account of loadAccounts(sqliteDb, tenantId)) {
+          const defaultSkrAccountNumber = options.product === 'pro' ? moneyAccountOf(chart, account.defaultSkrAccountNumber) : account.defaultSkrAccountNumber;
+          await saveServerBankAccount(repositoryClient, { ...account, defaultSkrAccountNumber });
+          counts.accounts += 1;
+        }
         for (const template of loadTemplates(sqliteDb, tenantId)) { await saveServerTemplate(repositoryClient, template); counts.templates += 1; }
         const activeTemplates = loadActiveTemplates(sqliteDb, tenantId);
         if (activeTemplates) { await saveServerActiveTemplates(repositoryClient, activeTemplates); counts.activeTemplates += 1; }
@@ -1155,12 +1256,28 @@ export const importDesktopSqliteToServerDatabase = async (options: DesktopSqlite
         for (const keyword of loadAccountKeywords(sqliteDb, tenantId)) { await saveServerAccountKeyword(repositoryClient, keyword); counts.accountKeywords += 1; }
         for (const rule of loadAccountSuggestionRules(sqliteDb, tenantId)) { await saveServerAccountSuggestionRule(repositoryClient, rule); counts.accountSuggestionRules += 1; }
         for (const workflowEntry of loadProWorkflowEntries(sqliteDb, tenantId)) { await saveServerProWorkflowEntry(repositoryClient, workflowEntry); counts.proWorkflowEntries += 1; }
-        for (const row of loadBankTransactions(sqliteDb, tenantId)) { await saveServerBankTransaction(repositoryClient, row); counts.bankTransactions += 1; }
-        for (const row of loadBookingDrafts(sqliteDb, tenantId)) { await saveServerBookingDraft(repositoryClient, row); counts.bookingDrafts += 1; }
-        for (const row of loadBookingDraftLines(sqliteDb, tenantId)) { await saveServerBookingDraftLine(repositoryClient, row); counts.bookingDraftLines += 1; }
-        for (const row of loadDraftValidationIssues(sqliteDb, tenantId)) { await saveServerDraftValidationIssue(repositoryClient, row); counts.draftValidationIssues += 1; }
+        const open = loadOpenBankLines(sqliteDb, options.product);
+        for (const row of [...loadBankTransactions(sqliteDb, tenantId), ...(options.product === 'pro' ? loadUncopiedBankLines(sqliteDb, tenantId) : [])]) {
+          if (open.removed.has(row.id)) continue;
+          // The invoice an open line pays stays on the imported row; on the bank line it would mean a booked payment.
+          await saveServerBankTransaction(repositoryClient, open.transactions.has(row.id) ? { ...row, status: 'pending', linkedInvoiceId: undefined } : row);
+          counts.bankTransactions += 1;
+        }
+        const takenOver = (draftId: string) => open.drafts.get(draftId) !== 'dropped';
+        for (const row of loadBookingDrafts(sqliteDb, tenantId)) {
+          if (!takenOver(row.id)) continue;
+          await saveServerBookingDraft(repositoryClient, { ...row, workflowStatus: open.drafts.get(row.id) ?? row.workflowStatus });
+          counts.bookingDrafts += 1;
+        }
+        const bankLines = options.product === 'pro' ? openDraftBankLines(sqliteDb, chart, open.transactions) : new Map<string, string>();
+        for (const row of loadBookingDraftLines(sqliteDb, tenantId)) {
+          if (!takenOver(row.draftId)) continue;
+          await saveServerBookingDraftLine(repositoryClient, { ...row, accountNumber: bankLines.get(row.id) ?? row.accountNumber });
+          counts.bookingDraftLines += 1;
+        }
+        for (const row of loadDraftValidationIssues(sqliteDb, tenantId)) { if (!takenOver(row.draftId)) continue; await saveServerDraftValidationIssue(repositoryClient, row); counts.draftValidationIssues += 1; }
         for (const row of loadAccountingPeriods(sqliteDb, tenantId)) { await saveServerAccountingPeriod(repositoryClient, row); counts.accountingPeriods += 1; }
-        for (const row of loadJournalEntries(sqliteDb, tenantId)) { await saveServerJournalEntry(repositoryClient, row); counts.journalEntries += 1; }
+        for (const row of options.product === 'pro' ? loadJournalEntriesWithSource(sqliteDb, tenantId) : loadJournalEntries(sqliteDb, tenantId)) { await saveServerJournalEntry(repositoryClient, row); counts.journalEntries += 1; }
         for (const row of loadJournalLines(sqliteDb, tenantId)) { await saveServerJournalLine(repositoryClient, row); counts.journalLines += 1; }
         const accountingSourceRuns = loadAccountingSourceRuns(sqliteDb, tenantId, sourceAuditRows);
         if (accountingSourceRuns.length) counts.accountingSourceRuns += await importRawTenantRows(rawClient, 'accounting_source_runs', accountingSourceRuns, tenantId, ['id', 'tenant_id', 'source_type', 'source_id', 'source_revision', 'idempotency_key', 'status', 'source_json', 'result_json', 'journal_entry_id', 'source_hash', 'created_by', 'reason', 'created_at']);

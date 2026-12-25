@@ -330,8 +330,18 @@ const listCashSources = async (db: PostgresQueryable, scope: TenantScope, from: 
       classificationSourceIds: [payment.bank_id, payment.source_transaction_id].filter((id): id is string => typeof id === 'string' && id.length > 0),
     });
   }
+  // Invoices v0.4.0 issued are not in the journal (isInvoiceOutsideJournal): what was paid on them without a bank line is listed on the invoice only.
+  for (const invoice of await q<Record<string, unknown>>(db, `SELECT id,client,number,payments_json FROM invoices WHERE tenant_id=$1 AND accounting_status='unposted' AND status<>'draft' AND payments_json IS NOT NULL ORDER BY date,id`, [t])) {
+    for (const entry of parseJsonArray(invoice.payments_json) ?? []) {
+      const payment = paymentSchema.safeParse(entry).data;
+      if (!payment || payment.id.startsWith('transaction-payment:') || payment.id.startsWith('skonto:') || !payment.amount) continue;
+      const invoiceId = String(invoice.id);
+      if (attributedYear(payment.date, false, 'outgoing_invoice', invoiceId) !== taxYear) continue;
+      result.push({ sourceType: 'invoice', sourceId: `${invoiceId}:payment:${payment.id}`, date: payment.date, amountGross: round(payment.amount), flowType: 'income', linkedViaInvoice: false, counterparty: String(invoice.client ?? ''), purpose: purposeOf(payment.date, `Rechnung ${String(invoice.number ?? invoiceId)}`), invoiceType: 'outgoing_invoice', invoiceId });
+    }
+  }
   // The Pro EÜR profile has no booking-draft step: an imported (pending) bank line is money that flowed and is classified like a booked one.
-  const banks = await q<Record<string, unknown>>(db, `SELECT b.id,b.account_id,b.date,b.amount,b.type,b.counterparty,b.purpose,b.linked_invoice_id,b.source_transaction_id,tr.recurring FROM bank_transactions b LEFT JOIN transactions tr ON tr.tenant_id=b.tenant_id AND tr.id=b.source_transaction_id WHERE b.tenant_id=$1 AND b.status IN ('booked','pending') AND b.date >= $2 AND b.date <= $3 ORDER BY b.date,b.id`, [t, ...window]);
+  const banks = await q<Record<string, unknown>>(db, `SELECT b.id,b.account_id,b.date,b.amount,b.type,b.counterparty,b.purpose,COALESCE(b.linked_invoice_id,tr.linked_invoice_id) AS linked_invoice_id,b.source_transaction_id,tr.recurring FROM bank_transactions b LEFT JOIN transactions tr ON tr.tenant_id=b.tenant_id AND tr.id=b.source_transaction_id WHERE b.tenant_id=$1 AND b.status IN ('booked','pending') AND b.date >= $2 AND b.date <= $3 ORDER BY b.date,b.id`, [t, ...window]);
   for (const bank of banks) {
     const id = String(bank.id);
     if (representedBanks.has(id)) continue;
