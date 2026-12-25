@@ -89,7 +89,7 @@ export interface ProAccountingDataAdapter {
   getBalanceSheetPreview?: (filters: ReportFilterState) => Promise<BalanceSheetPreview>;
   getReportDrilldownEntries?: (selection: ReportDrilldownSelection) => Promise<ReportDrilldownEntry[]>;
   getEurReport?: (filters: ReportFilterState) => Promise<GuvReport>;
-  listEurCashItems?: (taxYear?: number) => Promise<EurCashItem[]>;
+  listEurCashItems?: (taxYear: number) => Promise<EurCashItem[]>;
   upsertEurClassification?: (input: EurCashClassification & { reason: string }) => Promise<unknown>;
   postAccountingCommand?: (input: AccountingCommandInput) => Promise<AccountingSourcePostResult>;
   listAccountingSourceRuns?: () => Promise<AccountingSourceRun[]>;

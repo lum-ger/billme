@@ -1,4 +1,5 @@
 import { FileDown, FileText, RotateCcw } from 'lucide-react';
+import { isProvisionalEurTaxYear } from '@billme/accounting-shared';
 import { Button, Input, Select } from '@billme/ui';
 import { ReportFilterState, ReportTabId } from '../../domain/reportTypes';
 import { defaultReportFilters, nativeEurRange, reportPeriodRangeForPreset } from '../../domain/reportDates';
@@ -11,7 +12,7 @@ interface ReportToolbarProps {
   exporting?: boolean;
   exportBlockedReason?: string;
   hideExportBlockedReason?: boolean;
-  /** Native EÜR is currently a fixed, print-only 2025 report. */
+  /** The EÜR covers a whole calendar year, so its period is fixed. */
   lockNativeEurPeriod?: boolean;
   nativeEurTaxYear?: number;
 }
@@ -139,7 +140,7 @@ export default function ReportToolbar({ filters, onChange, activeTab, onExport, 
       </div>
       {lockNativeEurPeriod ? (
         <p id={nativeEurPeriodDescriptionId} className="text-caption text-muted" role="status">
-          {nativeEurTaxYear === 2025 ? 'Die native EÜR ist derzeit nur für das Druckformular 2025 verfügbar. Der Zeitraum ist deshalb fest auf 01.01.2025–31.12.2025 eingestellt.' : `Die native EÜR ist für das Katalogjahr ${nativeEurTaxYear} verfügbar. Der Zeitraum ist deshalb fest auf 01.01.${nativeEurTaxYear}–31.12.${nativeEurTaxYear} eingestellt.`}
+          {`Die EÜR umfasst immer das ganze Kalenderjahr (01.01.${nativeEurTaxYear}–31.12.${nativeEurTaxYear}).${isProvisionalEurTaxYear(nativeEurTaxYear) ? ` Für ${nativeEurTaxYear} ist noch keine Anlage EÜR veröffentlicht. Die Werte sind vorläufig mit der neuesten veröffentlichten Anlage berechnet.` : ''}`}
         </p>
       ) : null}
       {exportBlockedReason && !hideExportBlockedReason ? <p className="text-caption text-error-text" role="status">{exportBlockedReason}</p> : null}

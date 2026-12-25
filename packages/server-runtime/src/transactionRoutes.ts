@@ -401,8 +401,7 @@ export const registerTransactionRoutes = (app: FastifyInstance, product: 'lite' 
     },
   });
 
-  // Pro's EÜR reads bank lines through OPOS payments, which do not know the marker yet.
-  if (product === 'lite') typedRoute(app, {
+  typedRoute(app, {
     method: 'POST',
     url: `${prefix}/transactions/:transactionId/recurring`,
     params: transactionIdParams,

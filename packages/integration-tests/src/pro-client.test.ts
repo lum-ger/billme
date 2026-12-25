@@ -4,7 +4,7 @@ import { after, before, describe, test } from 'node:test';
 import { createProHttpBillmeApi } from '@billme/desktop-services/proHttpApi';
 import { startPro, type ProHarness } from './harness.js';
 import { today } from './fixtures.js';
-import { bankCsv, draft, issue, journal } from './pro-fixtures.js';
+import { bankCsv, draft, issue, journal, openItems, payOpenItem } from './pro-fixtures.js';
 import { bankAccount, importBankRows } from './reports-fixtures.js';
 
 const stableJson = (value: unknown): string => {
@@ -172,7 +172,8 @@ describe('pro renderer client against the embedded backend', () => {
     const vat = await api().pro.getVatSummary({});
     assert.ok(vat.rows.length > 0);
     assert.ok(vat.kennzahlen!.rows.some((row) => row.kennziffer === '83'), 'the UStVA Kennzahlen parse through the client');
-    const month = today().slice(0, 7);
+    // Preparing a UStVA soft-locks its month, so it is one that no later case books into (the running month locked the AfA of 31.12. out every December).
+    const month = '2026-02';
     const prepared = await api().pro.prepareTaxExport({ kind: 'ustva', period: month, idempotencyKey: `client-${randomUUID()}`, reason: 'UStVA über den Client' });
     assert.deepEqual([prepared.artifact.kind, prepared.artifact.submissionReady], ['ustva', false]);
     assert.equal((await api().pro.getTaxExportArtifact({ kind: 'ustva', id: prepared.run.id })).sourceHash, prepared.artifact.sourceHash);
@@ -317,6 +318,60 @@ describe('pro renderer client against the embedded backend', () => {
     assert.equal(done.status, 'completed');
     const pkg = await api().tax.auditExportPackage({ from: '2026-01-01', to: '2026-12-31' });
     assert.ok(pkg);
+  });
+
+  test('the EÜR of a year without its own form works in Pro on the newest one, marked provisional', async () => {
+    const accountId = `bank-2027-${randomUUID().slice(0, 6)}`;
+    const purpose = `Serverkosten ${accountId}`;
+    await api().accounts.upsert({ account: bankAccount(accountId) } as never);
+    await importBankRows(api() as never, accountId, [['2027-01-15', -50, 'Hoster', purpose]]);
+    const item = (await api().eur.listItems({ taxYear: 2027 })).find((candidate) => candidate.purpose === purpose)!;
+    assert.equal(item?.date, '2027-01-15');
+    const before = await api().eur.getReport({ taxYear: 2027 });
+    assert.deepEqual([before.taxYear, before.from, before.to, before.catalog.provisional], [2027, '2027-01-01', '2027-12-31', true]);
+    const line = before.rows.find((row) => row.kind === 'expense' && row.kennziffer === '183')!;
+    const saved = await api().eur.upsertClassification({ sourceType: item.sourceType as 'transaction', sourceId: item.sourceId, taxYear: 2027, eurLineId: line.lineId, reason: 'Kontoauszug geprüft' });
+    assert.equal(saved.taxYear, 2027);
+    const after = await api().eur.getReport({ taxYear: 2027 });
+    assert.equal(after.rows.find((row) => row.lineId === line.lineId)!.total, 50);
+    assert.equal(after.unclassifiedCount, before.unclassifiedCount - 1);
+    assert.match((await h.raw('GET', '/accounting/reports/eur/export.csv?taxYear=2027')).text, /\n183;[^\n]*;50,00/);
+    assert.deepEqual(await api().eur.listCashFacts({ taxYear: 2027 }), []);
+    const frozen = await h.raw('POST', '/accounting/reports/snapshots', { reportType: 'eur', taxYear: 2027, reason: 'Zwischenstand' });
+    assert.equal(frozen.status, 200, frozen.text);
+    assert.deepEqual((await h.raw('GET', '/accounting/reports/snapshots?reportType=eur&taxYear=2027')).body.map((snapshot: { id: string }) => snapshot.id), [frozen.body.id]);
+    assert.equal((await h.raw('GET', '/accounting/reports/eur?taxYear=2024')).status, 400, 'no form before 2025');
+  });
+
+  test('the 10-day rule in Pro: a bank line marked recurring and a subscription invoice count in the year they are for', async () => {
+    const accountId = `bank-ten-${randomUUID().slice(0, 6)}`;
+    const tag = accountId.slice(-6);
+    await api().accounts.upsert({ account: bankAccount(accountId) } as never);
+    await importBankRows(api() as never, accountId, [['2026-12-29', -500, 'Vermieter', `Miete Januar ${tag}`], ['2026-12-15', -80, 'Vermieter', `Nebenkosten ${tag}`]]);
+    const listed = async (year: number) => (await api().eur.listItems({ taxYear: year })).filter((item) => item.purpose.includes(tag) || item.counterparty.includes(tag));
+    const lines = await api().transactions.list({});
+    const rent = lines.find((tx) => tx.purpose === `Miete Januar ${tag}`)!;
+    assert.equal((await listed(2026)).length, 2, 'unmarked, both count in the year they flowed');
+
+    await api().transactions.setRecurring({ transactionId: rent.id, recurring: true });
+    assert.deepEqual((await listed(2026)).map((item) => item.purpose), [`Nebenkosten ${tag}`]);
+    const [moved] = await listed(2027);
+    assert.deepEqual([moved?.transactionId, moved?.date], [rent.id, '2026-12-29'], 'it keeps its payment date');
+    assert.match(moved!.purpose, /10-Tage-Regel/);
+    await assert.rejects(api().transactions.setRecurring({ transactionId: lines.find((tx) => tx.purpose === `Nebenkosten ${tag}`)!.id, recurring: true }), 'paid outside 22.12.–10.01.');
+
+    const pay = async (client: string, servicePeriod: string) => {
+      const invoice = await issue(h, { client: `${client} ${tag}`, date: '2025-12-01', dueDate: '2026-01-05', servicePeriod });
+      const item = (await openItems(h)).find((candidate) => candidate.sourceId === invoice.id)!;
+      assert.equal((await payOpenItem(h, item, item.residualAmount, { paymentDate: '2026-01-04' })).status, 200);
+    };
+    await pay('Abo Dezember', '2025-12-01 bis 2025-12-31');
+    await pay('Einzelauftrag', '2025-12-20');
+    assert.deepEqual((await listed(2025)).map((item) => [item.counterparty, item.date]), [[`Abo Dezember ${tag}`, '2026-01-04']], 'the December subscription paid on 4 January');
+    assert.ok((await listed(2026)).some((item) => item.counterparty === `Einzelauftrag ${tag}`), 'a one-off payment stays in the year it flowed');
+
+    await api().transactions.setRecurring({ transactionId: rent.id, recurring: false });
+    assert.deepEqual(await listed(2027), []);
   });
 
   test('"Buchen" sets Privateinlage/Privatentnahme in Pro like the CLI; only in its direction; a line replaces it; facts from Auswertungen stay', async () => {

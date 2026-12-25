@@ -132,8 +132,9 @@ test('"Mahnung erstellen" names the amount it charges: the 40 € Pauschale less
   await seedDesktopData(page);
   const settings = await getDesktopSettings(page);
   await setDesktopSettings(page, { ...settings, dunning: { ...settings.dunning, baseInterestRatePercent: 1.27, levels: settings.dunning.levels.map((level) => ({ ...level, fee: 5, chargeFlatFee: level.id > 1, chargeInterest: level.id > 1 })) } });
-  const invoice = (await invokeDesktopIpc(page, 'invoices:list', {})).find((candidate) => candidate.id === 'inv-open-1');
-  await invokeDesktopIpc(page, 'invoices:upsert', { reason: 'Geschäftskunde', invoice: { ...invoice, taxMeta: { ...invoice.taxMeta, buyerType: 'business' } } });
+  const seeded = (await invokeDesktopIpc(page, 'invoices:list', {})).find((candidate) => candidate.id === 'inv-open-1');
+  // The server assigns the number when the invoice is issued.
+  const invoice = await invokeDesktopIpc(page, 'invoices:upsert', { reason: 'Rechnung an Geschäftskunden', invoice: { ...seeded, id: 'inv-business', number: 'RE-NEU', taxMeta: { buyerType: 'business' } } });
   const row = page.getByRole('row', { name: `Rechnung ${invoice.number} öffnen` });
   await page.goto(appUrl(baseUrl, '/documents'));
   await page.reload();
@@ -144,9 +145,9 @@ test('"Mahnung erstellen" names the amount it charges: the 40 € Pauschale less
     await expect(confirm).toContainText(`Gebühr: ${fee}`);
     if (level === 2) await expect(confirm).toContainText('Verzugszinsen: ');
     await confirm.getByRole('button', { name: 'Erstellen' }).click();
-    await expect.poll(async () => (await invokeDesktopIpc(page, 'invoices:list', {})).find((candidate) => candidate.id === 'inv-open-1').dunningLevel).toBe(level);
+    await expect.poll(async () => (await invokeDesktopIpc(page, 'invoices:list', {})).find((candidate) => candidate.id === invoice.id).dunningLevel).toBe(level);
   }
-  const { history } = await invokeDesktopIpc(page, 'dunning:getInvoiceStatus', { invoiceId: 'inv-open-1' });
+  const { history } = await invokeDesktopIpc(page, 'dunning:getInvoiceStatus', { invoiceId: invoice.id });
   expect(history.map((entry) => entry.feeApplied).sort((a, b) => a - b)).toEqual([5, 35]);
   await expect(page.getByTestId('dunning-fees')).toContainText('40,00');
 });

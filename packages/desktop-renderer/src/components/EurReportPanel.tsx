@@ -3,7 +3,7 @@ import {
   Button, Card, EMPTY_VALUE, EmptyState, ErrorState, Metric, Select,
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow, useActionFeedback,
 } from '@billme/ui';
-import { defaultEurTaxYear, eurTaxYearOptions, LATEST_SUPPORTED_EUR_TAX_YEAR } from '@billme/accounting-shared';
+import { defaultEurTaxYear, eurReportYearOptions, isProvisionalEurTaxYear } from '@billme/accounting-shared';
 import { useQuery } from '@tanstack/react-query';
 import { Download } from 'lucide-react';
 import { ipc } from '../runtime-api';
@@ -46,7 +46,7 @@ export const EurReportPanel: React.FC = () => {
   const { notify } = useActionFeedback('eur-report');
   const [showEmptyRows, setShowEmptyRows] = React.useState(false);
   // The coming year can be prepared early; it is computed with the newest published form.
-  const yearOptions = React.useMemo(() => [...new Set([defaultEurTaxYear() + 1, ...eurTaxYearOptions()])].sort((a, b) => b - a), []);
+  const yearOptions = React.useMemo(() => eurReportYearOptions(), []);
   const { data: report, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['eur', 'report', taxYear],
     queryFn: () => ipc.eur.getReport({ taxYear }),
@@ -122,7 +122,7 @@ export const EurReportPanel: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2 border-b border-border px-3.5 py-3">
             <h2 id="eur-report-title" className="mr-auto text-section">Anlage EÜR {taxYear}</h2>
             <Select value={taxYear} aria-label="Steuerjahr" onChange={(e) => setTaxYear(Number(e.target.value))}>
-              {yearOptions.map((year) => <option key={year} value={year}>{year > LATEST_SUPPORTED_EUR_TAX_YEAR ? `${year} (vorläufig)` : year}</option>)}
+              {yearOptions.map((year) => <option key={year} value={year}>{isProvisionalEurTaxYear(year) ? `${year} (vorläufig)` : year}</option>)}
             </Select>
             <Button variant="secondary" onClick={() => void exportCsv()}>
               <Download size={16} aria-hidden="true" />

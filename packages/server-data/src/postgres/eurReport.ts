@@ -174,6 +174,9 @@ export const tenDayRecurringYear = (paid: string): number | undefined => {
   return day >= '12-22' ? yearOf(paid) + 1 : day <= '01-10' ? yearOf(paid) - 1 : undefined;
 };
 const TEN_DAY_NOTE = ' (10-Tage-Regel, § 11 EStG)';
+// ponytail: "regelmäßig wiederkehrend" is read as an invoice for a service period (subscriptions, rent);
+// single-date invoices never move. Replace once invoices carry an explicit recurring marker.
+const periodStart = (servicePeriod: unknown): string | undefined => String(servicePeriod ?? '').match(/^(\d{4}-\d{2}-\d{2}) bis \d{4}-\d{2}-\d{2}$/)?.[1];
 
 const listCashSources = async (db: PostgresQueryable, scope: TenantScope, from: string, to: string, product: EurProduct = 'pro'): Promise<CashSource[]> => {
   const t = tenant(scope);
@@ -191,9 +194,7 @@ const listCashSources = async (db: PostgresQueryable, scope: TenantScope, from: 
         const parsed = paymentSchema.safeParse(payment);
         return parsed.success ? [parsed.data] : [];
       });
-      // ponytail: "regelmäßig wiederkehrend" is read as an invoice for a service period (subscriptions, rent);
-      // single-date invoices never move. Replace once invoices carry an explicit recurring marker.
-      const period = String(invoice.service_period ?? '').match(/^(\d{4}-\d{2}-\d{2}) bis \d{4}-\d{2}-\d{2}$/)?.[1];
+      const period = periodStart(invoice.service_period);
       const attributed = (date: string) => tenDayYear(date, period, invoice.due_date ? String(invoice.due_date) : undefined) ?? yearOf(date);
       // A Skonto entry settles the invoice but is no money received (Zufluss, §11 EStG).
       const inYear = payments.filter((payment) => attributed(payment.date) === taxYear && payment.amount !== 0 && !payment.id.startsWith('skonto:'));
@@ -270,21 +271,38 @@ const listCashSources = async (db: PostgresQueryable, scope: TenantScope, from: 
     return result;
   }
 
+  // Both sides of the year end are read: the 10-day rule moves a payment into the neighbouring year.
+  const window = [`${taxYear - 1}-12-22`, `${taxYear + 1}-01-10`];
+  const invoiceTerms = new Map((await q<Record<string, unknown>>(db, `
+    SELECT 'outgoing_invoice' AS kind,id,service_period,due_date FROM invoices WHERE tenant_id=$1 AND service_period LIKE '% bis %'
+    UNION ALL SELECT 'incoming_invoice',id,service_period,due_date FROM incoming_invoices WHERE tenant_id=$1 AND service_period LIKE '% bis %'`, [t]))
+    .map((row) => [`${row.kind}:${row.id}`, { period: periodStart(row.service_period), due: row.due_date ? String(row.due_date) : undefined }]));
+  /** A payment follows its invoice's service period, any other bank line the marker the user set on it; the marker never applies to an outgoing invoice. */
+  const attributedYear = (date: string, recurring: unknown, invoiceType?: string, invoiceId?: string): number => {
+    const terms = invoiceType && invoiceId ? invoiceTerms.get(`${invoiceType}:${invoiceId}`) : undefined;
+    return tenDayYear(date, terms?.period, terms?.due)
+      ?? (recurring === true && invoiceType !== 'outgoing_invoice' ? tenDayRecurringYear(date) : undefined)
+      ?? yearOf(date);
+  };
+  const purposeOf = (date: string, purpose: string) => `${purpose}${yearOf(date) !== taxYear ? TEN_DAY_NOTE : ''}`;
   const representedBanks = new Set<string>();
   const payments = await q<Record<string, unknown>>(db, `
     SELECT p.id,p.payment_date,p.amount,p.party_type,p.source_type,p.source_id,p.refund,
-           b.id AS bank_id,b.account_id,b.source_transaction_id,b.counterparty,b.purpose
+           b.id AS bank_id,b.account_id,b.source_transaction_id,b.counterparty,b.purpose,tr.recurring
     FROM open_item_payments p
     LEFT JOIN bank_transactions b ON b.tenant_id=p.tenant_id AND b.id=p.source_id AND p.source_type='bank_transaction'
+    LEFT JOIN transactions tr ON tr.tenant_id=b.tenant_id AND tr.id=b.source_transaction_id
     WHERE p.tenant_id=$1 AND p.payment_date >= $2 AND p.payment_date <= $3 AND p.status <> 'reversed'
       AND (p.source_type <> 'bank_transaction' OR b.status='booked')
-    ORDER BY p.payment_date,p.id`, [t, from, to]);
+    ORDER BY p.payment_date,p.id`, [t, ...window]);
   for (const payment of payments) {
     const allocations = await q<Record<string, unknown>>(db, `
       SELECT oa.id,oa.amount,oi.party_type,oi.source_type,oi.source_id
       FROM open_item_allocations oa JOIN open_items oi ON oi.tenant_id=oa.tenant_id AND oi.id=oa.open_item_id
       WHERE oa.tenant_id=$1 AND oa.payment_id=$2 ORDER BY oa.created_at,oa.id`, [t, payment.id]);
     const amountGross = Math.abs(Number(payment.amount) || 0);
+    const date = String(payment.payment_date);
+    const transactionId = typeof payment.source_transaction_id === 'string' && payment.source_transaction_id ? payment.source_transaction_id : undefined;
     let allocated = 0;
     if (payment.bank_id) representedBanks.add(String(payment.bank_id));
     for (const allocation of allocations) {
@@ -294,30 +312,33 @@ const listCashSources = async (db: PostgresQueryable, scope: TenantScope, from: 
       allocated += gross;
       const sourceType = String(allocation.source_type);
       const invoiceType = sourceType === 'outgoing_invoice' || sourceType === 'incoming_invoice' ? sourceType : undefined;
+      if (attributedYear(date, payment.recurring, invoiceType, String(allocation.source_id)) !== taxYear) continue;
       result.push({
-        sourceType: 'transaction', sourceId: `payment:${payment.id}:allocation:${allocation.id}`, date: String(payment.payment_date), amountGross: payment.refund ? -gross : gross,
+        sourceType: 'transaction', sourceId: `payment:${payment.id}:allocation:${allocation.id}`, date, transactionId, amountGross: payment.refund ? -gross : gross,
         accountId: payment.account_id ? String(payment.account_id) : undefined,
         linkedViaInvoice: Boolean(invoiceType),
-        flowType: allocation.party_type === 'creditor' ? 'expense' : 'income', counterparty: String(payment.counterparty ?? ''), purpose: String(payment.purpose ?? 'OPOS Zahlung'), invoiceType, invoiceId: invoiceType ? String(allocation.source_id) : undefined,
+        flowType: allocation.party_type === 'creditor' ? 'expense' : 'income', counterparty: String(payment.counterparty ?? ''), purpose: purposeOf(date, String(payment.purpose ?? 'OPOS Zahlung')), invoiceType, invoiceId: invoiceType ? String(allocation.source_id) : undefined,
         classificationSourceIds: [payment.bank_id, payment.source_transaction_id].filter((id): id is string => typeof id === 'string' && id.length > 0),
       });
     }
     const residual = Math.max(0, amountGross - allocated);
-    if (!allocations.length || residual > 0.005) result.push({
-      sourceType: 'transaction', sourceId: allocations.length ? `payment:${payment.id}:residual` : String(payment.bank_id ?? `payment:${payment.id}`), date: String(payment.payment_date), amountGross: (allocations.length ? residual : amountGross) * (payment.refund ? -1 : 1),
+    if ((!allocations.length || residual > 0.005) && attributedYear(date, payment.recurring) === taxYear) result.push({
+      sourceType: 'transaction', sourceId: allocations.length ? `payment:${payment.id}:residual` : String(payment.bank_id ?? `payment:${payment.id}`), date, transactionId, amountGross: (allocations.length ? residual : amountGross) * (payment.refund ? -1 : 1),
       accountId: payment.account_id ? String(payment.account_id) : undefined,
       linkedViaInvoice: false,
-      flowType: payment.party_type === 'creditor' ? 'expense' : 'income', counterparty: String(payment.counterparty ?? ''), purpose: String(payment.purpose ?? 'OPOS Zahlung'),
+      flowType: payment.party_type === 'creditor' ? 'expense' : 'income', counterparty: String(payment.counterparty ?? ''), purpose: purposeOf(date, String(payment.purpose ?? 'OPOS Zahlung')),
       classificationSourceIds: [payment.bank_id, payment.source_transaction_id].filter((id): id is string => typeof id === 'string' && id.length > 0),
     });
   }
   // The Pro EÜR profile has no booking-draft step: an imported (pending) bank line is money that flowed and is classified like a booked one.
-  const banks = await q<Record<string, unknown>>(db, `SELECT id,account_id,date,amount,type,counterparty,purpose,linked_invoice_id,source_transaction_id FROM bank_transactions WHERE tenant_id=$1 AND status IN ('booked','pending') AND date >= $2 AND date <= $3 ORDER BY date,id`, [t, from, to]);
+  const banks = await q<Record<string, unknown>>(db, `SELECT b.id,b.account_id,b.date,b.amount,b.type,b.counterparty,b.purpose,b.linked_invoice_id,b.source_transaction_id,tr.recurring FROM bank_transactions b LEFT JOIN transactions tr ON tr.tenant_id=b.tenant_id AND tr.id=b.source_transaction_id WHERE b.tenant_id=$1 AND b.status IN ('booked','pending') AND b.date >= $2 AND b.date <= $3 ORDER BY b.date,b.id`, [t, ...window]);
   for (const bank of banks) {
     const id = String(bank.id);
     if (representedBanks.has(id)) continue;
     const invoiceId = typeof bank.linked_invoice_id === 'string' && bank.linked_invoice_id ? bank.linked_invoice_id : undefined;
-    result.push({ sourceType: 'transaction', sourceId: id, date: String(bank.date), amountGross: Math.abs(Number(bank.amount) || 0), flowType: bank.type === 'expense' ? 'expense' : 'income', accountId: bank.account_id ? String(bank.account_id) : undefined, linkedViaInvoice: Boolean(invoiceId), counterparty: String(bank.counterparty ?? ''), purpose: String(bank.purpose ?? ''), invoiceType: invoiceId ? 'outgoing_invoice' : undefined, invoiceId, transactionId: typeof bank.source_transaction_id === 'string' && bank.source_transaction_id ? bank.source_transaction_id : undefined });
+    const date = String(bank.date);
+    if (attributedYear(date, bank.recurring, invoiceId ? 'outgoing_invoice' : undefined, invoiceId) !== taxYear) continue;
+    result.push({ sourceType: 'transaction', sourceId: id, date, amountGross: Math.abs(Number(bank.amount) || 0), flowType: bank.type === 'expense' ? 'expense' : 'income', accountId: bank.account_id ? String(bank.account_id) : undefined, linkedViaInvoice: Boolean(invoiceId), counterparty: String(bank.counterparty ?? ''), purpose: purposeOf(date, String(bank.purpose ?? '')), invoiceType: invoiceId ? 'outgoing_invoice' : undefined, invoiceId, transactionId: typeof bank.source_transaction_id === 'string' && bank.source_transaction_id ? bank.source_transaction_id : undefined });
   }
   return result;
 };

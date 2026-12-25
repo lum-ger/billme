@@ -94,6 +94,26 @@ test('persists 2026 EÜR private, pass-through, split, and annex facts with prov
   await page.screenshot({ path: test.info().outputPath('01-eur-workbench.png'), fullPage: true });
 });
 
+test('a rent paid at the turn of the year is marked in "Buchen" and counts in the EÜR of the next year', async () => {
+  const { page, baseUrl } = desktop;
+  await importPendingProTransaction(page, 'rent', { date: '2026-12-29', amount: -500, counterparty: 'E2E Vermieter', purpose: 'Miete Januar' });
+  await page.goto(appUrl(baseUrl, '/eur'));
+  await page.reload();
+  await page.getByRole('combobox', { name: 'Steuerjahr' }).selectOption('2026');
+  await page.getByRole('button', { name: /E2E Vermieter/ }).first().click();
+  await page.getByRole('checkbox', { name: /Regelmäßig wiederkehrend .* zählt in 2027/ }).click();
+  await expect(page.getByText(/die Zahlung zählt jetzt im Nachbarjahr/)).toBeVisible();
+  await expect(page.getByRole('button', { name: /E2E Vermieter/ })).toHaveCount(0);
+
+  await page.goto(appUrl(baseUrl, '/accounting?view=reports'));
+  await page.getByRole('button', { name: 'EÜR', exact: true }).click();
+  await page.getByLabel('Steuerjahr').selectOption({ label: '2027 (vorläufig)' });
+  await expect(page.getByRole('heading', { name: 'EÜR-Klassifikation 2027' })).toBeVisible();
+  await expect(page.getByText('Miete Januar (10-Tage-Regel, § 11 EStG)')).toBeVisible();
+  await expect(page.getByText(/Für 2027 ist noch keine Anlage EÜR veröffentlicht/)).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('eur-2027.png'), fullPage: true });
+});
+
 const taxDraft = async (page, taxCaseKey) => {
   const { transaction, draft } = await importPendingProTransaction(page, `tax-prep-${taxCaseKey}`, { amount: -119, purpose: `E2E ${taxCaseKey}` });
   const gross = taxCaseKey === 'EU_B2C_OSS' ? 120 : 100;

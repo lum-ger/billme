@@ -52,6 +52,9 @@ type EurItem = {
   amountGross: number;
   amountNet: number;
   flowType: 'income' | 'expense';
+  linkedViaInvoice?: boolean;
+  /** The bank line behind the payment; missing for cash entries and invoice payments. */
+  transactionId?: string;
   counterparty: string;
   purpose: string;
   vatWarning?: string;
@@ -1020,9 +1023,10 @@ export const EurView: React.FC = () => {
                         ))}
                       </Select>
                       {!isProProduct && <Checkbox className="mt-2" label="Weitere Kategorien anzeigen" checked={showAllCategories} onChange={(e) => setShowAllCategories(e.target.checked)} />}
-                      {!isProProduct && activeItem.sourceType === 'transaction' && recurringTargetYear(activeItem.date) !== undefined && (() => {
-                        const marked = activeItem.taxYear !== undefined && activeItem.taxYear !== Number(activeItem.date.slice(0, 4));
-                        return <Checkbox className="mt-2" label={`Regelmäßig wiederkehrend und um den Jahreswechsel fällig: zählt in ${recurringTargetYear(activeItem.date)} (10-Tage-Regel, § 11 EStG)`} checked={marked} disabled={setRecurring.isPending} onChange={(e) => setRecurring.mutate({ transactionId: activeItem.sourceId, recurring: e.target.checked })} />;
+                      {/* A line paying an outgoing invoice follows the invoice's service period; every other bank line can carry the marker. */}
+                      {activeItem.transactionId && !(activeItem.linkedViaInvoice && activeItem.flowType === 'income') && recurringTargetYear(activeItem.date) !== undefined && (() => {
+                        const marked = taxYear !== Number(activeItem.date.slice(0, 4));
+                        return <Checkbox className="mt-2" label={`Regelmäßig wiederkehrend und um den Jahreswechsel fällig: zählt in ${recurringTargetYear(activeItem.date)} (10-Tage-Regel, § 11 EStG)`} checked={marked} disabled={setRecurring.isPending} onChange={(e) => setRecurring.mutate({ transactionId: activeItem.transactionId!, recurring: e.target.checked })} />;
                       })()}
                                             {splitAllowed && <Checkbox className="mt-2" label="Bewirtung aufteilen: 70 % abziehbar, 30 % nicht abziehbar (Vorsteuer bleibt voll abziehbar)" checked={hospitalitySplit || splitForced} disabled={splitForced} onChange={(e) => setHospitalitySplit(e.target.checked)} />}
                       {hospitalityParts && (

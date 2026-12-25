@@ -22,6 +22,7 @@ export type DocumentInput = {
   taxMeta?: Invoice['taxMeta'];
   date?: string;
   dueDate?: string;
+  servicePeriod?: string;
 };
 
 /** Pro posts every issued invoice; zero-VAT modes need the DATEV evidence the Pro editor asks for. */
@@ -46,6 +47,7 @@ const buildDocument = async (api: Pick<BillmeApi, 'numbers' | 'settings'>, kind:
     clientId: input.clientId,
     clientEmail: input.clientEmail ?? 'kunde@example.com',
     clientAddress: 'Hauptstraße 1\n10115 Berlin',
+    ...(input.servicePeriod ? { servicePeriod: input.servicePeriod } : {}),
     date: input.date ?? today(),
     dueDate: input.dueDate ?? addDays(input.date ?? today(), 14),
     amount: taxSnapshot.grossAmount,

@@ -5,7 +5,7 @@ import { Button, Card, PageHeader } from '@billme/ui';
 import {
   ProAccountingWorkspace,
   userFacingReference,
-  NATIVE_EUR_2025_RANGE,
+  nativeEurRange,
   reportDateRange,
   type GuvReport,
   type ReportFilterState,
@@ -83,10 +83,6 @@ const withComparison = async (filters: ReportFilterState, load: (range: { from?:
   return withPreviousYear(current, await load(previousYearRange(range)));
 };
 
-const nativeEurRange = (taxYear: number) => taxYear === 2026
-  ? { from: '2026-01-01', to: '2026-12-31', label: '2026' }
-  : NATIVE_EUR_2025_RANGE;
-
 const requireMutationReason = (reason: string, operation: string): string => {
   const normalized = reason.trim();
   if (!normalized) throw new Error(`${operation}: Audit-Grund erforderlich.`);
@@ -96,9 +92,6 @@ const requireMutationReason = (reason: string, operation: string): string => {
 type NativeEurListItem = IpcResult<'eur:listItems'>[number];
 
 const mapNativeEurCashItem = (item: NativeEurListItem): EurCashItem => {
-  if (item.classification && item.classification.taxYear !== 2025 && item.classification.taxYear !== 2026) {
-    throw new Error(`EUR_UNSUPPORTED_TAX_YEAR:${item.classification.taxYear}`);
-  }
   const classification = item.classification ? { ...item.classification } : undefined;
   return {
     sourceType: item.sourceType,
@@ -650,7 +643,7 @@ export const ProAccountingPage: React.FC<{ view?: unknown; onViewChange?: (view:
         const report = await ipc.eur.getReport({ taxYear: year, ...range });
         return mapEurReport(report);
       },
-      listEurCashItems(taxYear = 2025) {
+      listEurCashItems(taxYear) {
         const range = nativeEurRange(taxYear);
         return ipc.eur.listItems({ taxYear, ...range }).then((items) => items.map(mapNativeEurCashItem));
       },

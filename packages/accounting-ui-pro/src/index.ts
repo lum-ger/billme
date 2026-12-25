@@ -49,8 +49,6 @@ export {
   defaultReportFilters,
   monthToFirstDay,
   monthToLastDay,
-  NATIVE_EUR_2025_RANGE,
-  NATIVE_EUR_2026_RANGE,
   nativeEurRange,
   reportDateRange,
   reportFiscalYearRange,

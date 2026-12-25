@@ -74,7 +74,7 @@ const SHARED_HTTP_ROUTE_KEYS = new Set<string>([
   'portal:health', 'portal:publishOffer', 'portal:publishInvoice', 'portal:syncOfferStatus',
   'portal:createCustomerAccessLink', 'portal:rotateCustomerAccessLink',
   'email:send', 'email:testConfig', 'dunning:manualRun', 'dunning:getInvoiceStatus', 'dunning:listDeliveries', 'dunning:resolveDelivery',
-  'transactions:list', 'transactions:findMatches', 'transactions:link', 'transactions:unlink',
+  'transactions:list', 'transactions:findMatches', 'transactions:link', 'transactions:unlink', 'transactions:setRecurring',
   'finance:importPreview', 'finance:importCommit', 'finance:listImportBatches',
   'finance:getImportBatchDetails', 'finance:rollbackImportBatch',
   'cliAccess:pending', 'cliAccess:decide', 'cliAccess:list', 'cliAccess:revoke',
@@ -475,6 +475,13 @@ export const createSharedHttpInvoke = ({ product, routes, reasons, transport }: 
         const parsed = args as IpcArgs<'transactions:unlink'>;
         return requestJson('POST', `${prefix}/transactions/${encodeURIComponent(parsed.transactionId)}/unlink`, z.object({ success: z.literal(true) }), {
           reason: TRANSACTION_UNLINK_REASON,
+        });
+      }
+      case 'transactions:setRecurring': {
+        const parsed = args as IpcArgs<'transactions:setRecurring'>;
+        return requestJson('POST', `${prefix}/transactions/${encodeURIComponent(parsed.transactionId)}/recurring`, z.object({ success: z.literal(true) }), {
+          recurring: parsed.recurring,
+          reason: parsed.recurring ? 'Als regelmäßig wiederkehrend markiert (10-Tage-Regel, § 11 EStG)' : 'Markierung regelmäßig wiederkehrend entfernt',
         });
       }
       case 'finance:importPreview':

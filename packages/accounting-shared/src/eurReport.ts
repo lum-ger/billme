@@ -150,6 +150,12 @@ export const eurTaxYearOptions = (today: Date = new Date()): number[] => {
   const last = Math.max(LATEST_SUPPORTED_EUR_TAX_YEAR, today.getFullYear());
   return Array.from({ length: last - FIRST_EUR_TAX_YEAR + 1 }, (_, index) => last - index);
 };
+/** A report can also prepare the coming year: the 10-day rule already moves payments of December into it. */
+export const eurReportYearOptions = (today: Date = new Date()): number[] => {
+  const options = eurTaxYearOptions(today);
+  const next = defaultEurTaxYear(today) + 1;
+  return options.includes(next) ? options : [next, ...options];
+};
 /** The year a report opens with: the running year, or the newest form before it exists. */
 export const defaultEurTaxYear = (today: Date = new Date()): number => Math.max(FIRST_EUR_TAX_YEAR, today.getFullYear());
 
