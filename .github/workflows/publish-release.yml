@@ -83,6 +83,9 @@ jobs:
       - name: Lite web EÜR adapter tests
         run: pnpm -C apps/web test
 
+      - name: Install pdftotext for the PDF checks
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
+
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
 
