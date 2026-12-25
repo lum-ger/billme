@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { EmbeddedConnectionResult } from '@billme/desktop-contracts/embeddedConnection';
 import type {
@@ -6,38 +5,14 @@ import type {
   EmbeddedServerHandle,
   StartEmbeddedServerOptions,
 } from '@billme/embedded-server-runtime';
+import { takeOverLegacySqlite } from '@billme/embedded-server-runtime/legacySqlite';
 import { startEmbeddedRuntimeCoordinator } from '@billme/embedded-server-runtime/lifecycleCoordinator';
 import type { RestorePgliteDataDirResult } from '@billme/embedded-server-runtime';
 import { DEFAULT_SETTINGS } from '@billme/desktop-services/mockData';
 import type { ProductProfile } from '../productProfile';
 
-export const PRO_PGLITE_MIGRATION_REQUIRED = 'PRO_PGLITE_MIGRATION_REQUIRED';
+export const PRO_PGLITE_MIGRATION_FAILED = 'PRO_PGLITE_MIGRATION_FAILED';
 export const PGLITE_SQLITE_IPC_UNAVAILABLE = 'PGLITE_SQLITE_IPC_UNAVAILABLE';
-
-const quoteMigrationPath = (pathValue: string, platform: NodeJS.Platform = process.platform): string => {
-  if (platform === 'win32') {
-    const escaped = pathValue
-      .replace(/(\\*)"/g, '$1$1\\"')
-      .replace(/(\\+)$/g, '$1$1');
-    return `"${escaped}"`;
-  }
-  return `'${pathValue.replaceAll("'", "'\\''")}'`;
-};
-
-const formatMigrationCommand = (
-  product: 'lite' | 'pro',
-  sourcePath: string,
-  targetDataDir: string,
-  platform: NodeJS.Platform = process.platform,
-): string => [
-  'billme-pglite-migrate',
-  '--product',
-  product,
-  '--source',
-  quoteMigrationPath(sourcePath, platform),
-  '--target',
-  quoteMigrationPath(targetDataDir, platform),
-].join(' ');
 
 export class ProLocalBackendError extends Error {
   constructor(
@@ -73,6 +48,8 @@ export interface ProLocalBackendHandle {
 
 const now = (): string => new Date().toISOString();
 
+const LOCAL_TENANT = { slug: 'billme-pro-local', displayName: 'Billme Pro lokal' } as const;
+
 type EmbeddedDatabase = Parameters<NonNullable<StartEmbeddedServerOptions['initializeDatabase']>>[0];
 
 const initializeProIdentity = async (
@@ -85,7 +62,7 @@ const initializeProIdentity = async (
       `INSERT INTO tenants (id, slug, display_name, product, deployment_mode, status, created_at, updated_at)
        VALUES ($1, $2, $3, $4, 'single-tenant', 'active', $5, $5)
        ON CONFLICT (id) DO NOTHING`,
-      [context.identity.tenantId, 'billme-pro-local', 'Billme Pro lokal', context.product, timestamp],
+      [context.identity.tenantId, LOCAL_TENANT.slug, LOCAL_TENANT.displayName, context.product, timestamp],
     );
     await session.query(
       `INSERT INTO user_accounts (id, email, full_name, status, created_at, updated_at)
@@ -122,12 +99,12 @@ export const createProLocalBackend = async (
   const legacySqlitePath = join(dependencies.userDataPath, dependencies.profile.dbFileName);
   const activePglitePath = join(dependencies.userDataPath, dependencies.profile.dataDirName);
 
-  if (existsSync(legacySqlitePath) && !existsSync(activePglitePath)) {
-    throw new ProLocalBackendError(
-      PRO_PGLITE_MIGRATION_REQUIRED,
-      `Eine SQLite-Datenbank wurde unter ${legacySqlitePath} gefunden. Bitte führen Sie zuerst das separate SQLite-zu-PGlite-Migrationsprogramm aus: ${formatMigrationCommand('pro', legacySqlitePath, activePglitePath)}`,
-    );
-  }
+  await takeOverLegacySqlite({
+    sqlitePath: legacySqlitePath,
+    dataDir: activePglitePath,
+    product: 'pro',
+    tenant: { id: dependencies.profile.localTenantId, ...LOCAL_TENANT },
+  }).catch((error: Error) => { throw new ProLocalBackendError(PRO_PGLITE_MIGRATION_FAILED, error.message); });
 
   const start = dependencies.startEmbeddedServer ??
     (await import('@billme/embedded-server-runtime')).startEmbeddedServer;

@@ -762,6 +762,47 @@ for (const product of PRODUCTS) describe(`automation (${product})`, () => {
       }
     });
 
+    const claimsInJournal = async (number: string) => ((await h.raw('GET', '/accounting/journal?limit=5000')).body as Array<{ sourceType: string; reference?: string; lines: Array<{ debitAmount: number }> }>)
+      .filter((entry) => ['dunning_fee', 'dunning_interest'].includes(entry.sourceType) && entry.reference === number)
+      .map((entry) => [entry.sourceType, entry.lines[0]!.debitAmount]).sort();
+    const interest = (open: number, days: number) => Math.round(open * 0.1027 * days / 365 * 100) / 100;
+
+    test('"Mahnung erstellen" charges what the letter claims: the Pauschale less earlier fees, and Verzugszinsen on the open balance once', async () => {
+      const invoice = await issueInvoice(h.api, {
+        client: 'Manuell GmbH', clientEmail: 'manuellgmbh@example.com', date: addDays(today(), -54), dueDate: addDays(today(), -40),
+        taxMeta: { buyerType: 'business' } as never,
+      });
+      await h.api.documents.chainIssue({ operation: 'correction', id: randomUUID(), invoiceId: invoice.id, kind: 'credit_note', amount: 50, date: today(), dueDate: today(), reason: 'Teilgutschrift' } as never);
+      const levels = [level(1, 7, 5), { ...level(2, 14, 5), chargeFlatFee: true, chargeInterest: true }, { ...level(3, 21, 5), chargeFlatFee: true, chargeInterest: true }];
+      await withSettings((settings) => ({ ...dunningSetup(levels)(settings), dunning: { levels, baseInterestRatePercent: 1.27 } }), async () => {
+        for (const dunningLevel of [1, 2, 3]) await h.api.invoices.upsert({ reason: 'dunning_create', invoice: { ...await invoiceOf(invoice.id), dunningLevel } });
+      });
+      const claimed = interest(invoice.amount - 50, 40);
+      assert.ok(claimed > 0);
+      const { history } = await statusOf(invoice.id);
+      assert.deepEqual(history.map((entry) => [entry.dunningLevel, entry.feeApplied, entry.interestApplied ?? 0]).sort(), [[1, 5, 0], [2, 35, claimed], [3, 0, 0]], '40 € in total; the same day adds no further interest');
+      if (product === 'pro') assert.deepEqual(await claimsInJournal(invoice.number), [['dunning_fee', 35], ['dunning_fee', 5], ['dunning_interest', claimed]]);
+    });
+
+    test('a reminder reconciled as accepted keeps the Verzugszinsen its letter claimed', async () => {
+      const invoice = await issueInvoice(h.api, {
+        client: 'Abgleich GmbH', clientEmail: 'abgleichgmbh@example.com', date: addDays(today(), -54), dueDate: addDays(today(), -40),
+        taxMeta: { buyerType: 'business' } as never,
+      });
+      const levels = [{ ...level(1, 7, 5), chargeInterest: true }];
+      await withSettings((settings) => ({ ...dunningSetup(levels)(settings), dunning: { levels, baseInterestRatePercent: 1.27 } }), async () => {
+        sink.state.reject = true;
+        await h.api.dunning.manualRun();
+        sink.state.reject = false;
+        const delivery = (await deliveries()).find((entry) => entry.invoiceId === invoice.id)!;
+        assert.equal((await h.raw('POST', '/dunning/deliveries/resolve', { id: delivery.id, accepted: true, reason: 'Beim Anbieter bestätigt' })).status, 200);
+      });
+      const claimed = interest(invoice.amount, 40);
+      const { history } = await statusOf(invoice.id);
+      assert.deepEqual(history.map((entry) => [entry.dunningLevel, entry.daysOverdue, entry.feeApplied, entry.interestApplied ?? 0]), [[1, 40, 5, claimed]]);
+      if (product === 'pro') assert.deepEqual(await claimsInJournal(invoice.number), [['dunning_fee', 5], ['dunning_interest', claimed]]);
+    });
+
     if (product === 'pro') test('a dunning fee dated in a locked month is booked on the first day of the next open month, with the reminder date in the text', async () => {
       const invoice = await overdueInvoice(15, 'Gebuehr gesperrt');
       const month = today().slice(0, 7);

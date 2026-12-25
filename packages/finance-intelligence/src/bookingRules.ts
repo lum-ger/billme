@@ -94,11 +94,51 @@ export const parseRuleAmount = (value: string): number => {
   return Math.round(Number(decimal) * 100);
 };
 
+/**
+ * Whether a repeated group contains another repetition or an alternation, as in (a+)+ or (a|aa)*: such a pattern can
+ * backtrack for minutes. Also counts the open repetitions (*, +, {n,}); each one multiplies the work by the text length.
+ */
+const scanRepetitions = (pattern: string): { nested: boolean; open: number } => {
+  const groups = [{ variable: false }];
+  let nested = false;
+  let open = 0;
+  for (let index = 0; index < pattern.length; index += 1) {
+    let groupVariable = false;
+    if (pattern[index] === '\\') {
+      index += 1;
+    } else if (pattern[index] === '[') {
+      while (++index < pattern.length && pattern[index] !== ']') if (pattern[index] === '\\') index += 1;
+    } else if (pattern[index] === '(') {
+      groups.push({ variable: false });
+      if (pattern[index + 1] === '?') index += 1;
+      continue;
+    } else if (pattern[index] === ')') {
+      groupVariable = groups.length > 1 && groups.pop()!.variable;
+      if (groupVariable) groups.at(-1)!.variable = true;
+    } else if (pattern[index] === '|') {
+      groups.at(-1)!.variable = true;
+      continue;
+    }
+    const quantifier = /^(?:[*+?]|\{\d+(?:,\d*)?\})/.exec(pattern.slice(index + 1))?.[0];
+    if (!quantifier) continue;
+    index += quantifier.length;
+    const repeats = quantifier !== '?';
+    const fixed = /^\{\d+\}$/.test(quantifier);
+    if (repeats && groupVariable) nested = true;
+    if (!fixed) groups.at(-1)!.variable = true;
+    if (/^[*+]$|,\}$/.test(quantifier)) open += 1;
+  }
+  return { nested, open };
+};
+
 /** Rejects patterns the engine would refuse at match time, so the editor can say why. */
 export const ruleRegexError = (pattern: string): string | undefined => {
   if (pattern.length > MAX_REGEX_LENGTH) return `Höchstens ${MAX_REGEX_LENGTH} Zeichen.`;
-  // Nested quantifiers like (a+)+ can backtrack for minutes; rules run on the shared server.
-  if (/\([^)]*[+*}][^)]*\)\s*[+*{]/.test(pattern)) return 'Verschachtelte Wiederholungen wie (a+)+ sind nicht erlaubt.';
+  const { nested, open } = scanRepetitions(pattern);
+  if (nested) return 'Eine wiederholte Klammer darf keine weitere Wiederholung und kein | enthalten, z. B. (a+)+ oder (a|b)*.';
+  // Three open repetitions on 500 characters take 0.1 s when the start is fixed and 18 s when it is not.
+  const allowed = /^(?:\^|[\p{L}\p{N}](?![*+?{]))/u.test(pattern) ? 3 : 2;
+  if (open > allowed) return 'Zu viele offene Wiederholungen (*, + oder {n,}): höchstens zwei, bei festem Anfang (^ oder Buchstabe) drei. Teile die Suche auf mehrere Bedingungen auf.';
   try {
     new RegExp(pattern, 'iu');
     return undefined;

@@ -12,6 +12,7 @@ import {
 import {
   processDunningRun,
   dunningDeliverySchema,
+  invoiceDunningStatusSchema,
   resolveDunningDeliverySchema,
   queueEmailDelivery,
   summarizeInvoiceDunningStatus,
@@ -124,24 +125,6 @@ const dunningRunResponseSchema = z.object({
   error: z.string().optional(),
 });
 const invoiceStatusParamsSchema = z.object({ invoiceId: z.string().min(1) });
-const invoiceStatusResponseSchema = z.object({
-  currentLevel: z.number(),
-  daysOverdue: z.number(),
-  lastReminderSent: z.string().optional(),
-  totalFeesApplied: z.number(),
-  history: z.array(z.object({
-    id: z.string(),
-    invoiceId: z.string(),
-    invoiceNumber: z.string(),
-    dunningLevel: z.number(),
-    daysOverdue: z.number(),
-    feeApplied: z.number(),
-    emailSent: z.boolean(),
-    emailLogId: z.string().optional(),
-    processedAt: z.string(),
-    createdAt: z.string(),
-  })),
-});
 const recurringRunResponseSchema = z.object({
   success: z.boolean(),
   result: z.object({
@@ -855,7 +838,7 @@ export const registerAutomationRoutes = (
     method: 'GET',
     url: `${prefix}/dunning/invoices/:invoiceId/status`,
     params: invoiceStatusParamsSchema,
-    response: invoiceStatusResponseSchema,
+    response: invoiceDunningStatusSchema,
     async handler({ request, params }) {
       const session = await sessionFor(request.headers.authorization);
       const db = database();

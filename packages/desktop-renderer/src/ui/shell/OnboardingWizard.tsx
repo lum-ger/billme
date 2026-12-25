@@ -119,6 +119,12 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       productName={productName}
       submitLabel="Einrichtung abschließen"
       edition={edition}
+      nextNumbers={{
+        invoice: String(settings.numbers.nextInvoiceNumber).padStart(settings.numbers.numberLength, '0'),
+        offer: String(settings.numbers.nextOfferNumber).padStart(settings.numbers.numberLength, '0'),
+      }}
+      // Only the takeover from 0.4.0 leaves a saved draft without an answer to "completed?"; the wizard itself stores false.
+      confirmReportingProfile={settings.onboardingDraftSaved === true && settings.onboardingCompleted === undefined}
     />
   );
 };

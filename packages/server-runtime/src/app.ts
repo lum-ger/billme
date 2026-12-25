@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createNumberingPortsForDb } from './numbering.js';
 import { convertServerOfferToInvoice } from './offerConversion.js';
+import { spreadsheetSafeText } from '@billme/accounting-shared';
 import type { Invoice, InvoiceTaxSnapshot } from '@billme/server-core';
 import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
@@ -36,6 +37,7 @@ import {
   loginRequestSchema,
   offerSchema,
   recurringProfileSchema,
+  dunningLevelCharges,
   releaseDocumentNumber,
   settleInvoiceStatusFromPayments,
   reserveDocumentNumber,
@@ -65,6 +67,8 @@ import {
   saveServerArticle,
   applyProSettingsToAccountingPolicy,
   postDunningFeeInTransaction,
+  postDunningInterestInTransaction,
+  creditedAmount,
   reverseAssetSaleInTransaction,
   saveProServerBankAccount,
   saveServerBankAccount,
@@ -259,7 +263,7 @@ const toSessionInfo = (session: AuthSession): AuthSessionInfo => ({
 });
 
 const csvEscape = (value: unknown): string => {
-  const text = String(value ?? '');
+  const text = typeof value === 'string' ? spreadsheetSafeText(value) : String(value ?? '');
   if (/[",\n]/.test(text)) {
     return `"${text.replaceAll('"', '""')}"`;
   }
@@ -555,16 +559,22 @@ const registerBillingRoutes = (app: FastifyInstance, product: 'lite' | 'pro', pr
         // "Mahnung erstellen" in the invoice view raises the level by saving the invoice: record each new level with its
         // fee in the dunning history (once per level) and let Pro book the fee, like a reminder sent by the dunning run.
         if (before && before.status !== 'draft' && (after.dunningLevel ?? 0) > (before.dunningLevel ?? 0)) {
-          const levels = parseStoredSettings(await getServerSettings(transaction, session.scope.tenantId))?.dunning.levels ?? [];
+          const dunning = parseStoredSettings(await getServerSettings(transaction, session.scope.tenantId))?.dunning;
           const historyRepo = repositories.dunningHistoryRepo;
-          const recorded = new Set((await historyRepo.listByInvoice(session.scope, after.id)).map((entry) => entry.dunningLevel));
-          const date = localIsoDate(new Date());
-          const daysOverdue = Math.max(0, Math.round((Date.parse(`${date}T12:00:00`) - Date.parse(`${after.dueDate.slice(0, 10)}T12:00:00`)) / 86_400_000));
+          const now = new Date();
+          const date = localIsoDate(now);
+          const credited = await creditedAmount(transaction, session.scope, after.id);
+          const settled = ['paid', 'cancelled'].includes(after.status);
           for (let level = (before.dunningLevel ?? 0) + 1; level <= after.dunningLevel!; level += 1) {
-            if (recorded.has(level)) continue;
-            const fee = ['paid', 'cancelled'].includes(after.status) ? 0 : Math.round((levels.find((entry) => entry.id === level)?.fee ?? 0) * 100) / 100;
-            await historyRepo.record(session.scope, { invoiceId: after.id, invoiceNumber: after.number, dunningLevel: level, daysOverdue, feeApplied: fee, emailSent: false, processedAt: new Date().toISOString() });
-            await postDunningFeeInTransaction(transaction, session.scope, { invoiceId: after.id, level, fee, date, mutation: createMutationContext(session, body.reason) });
+            const history = await historyRepo.listByInvoice(session.scope, after.id);
+            if (history.some((entry) => entry.dunningLevel === level)) continue;
+            const charges = dunningLevelCharges({ invoice: after, level, levels: dunning?.levels ?? [], history, credited, baseInterestRatePercent: dunning?.baseInterestRatePercent, today: now });
+            const fee = settled ? 0 : charges.fee;
+            const interest = settled ? 0 : charges.interest;
+            await historyRepo.record(session.scope, { invoiceId: after.id, invoiceNumber: after.number, dunningLevel: level, daysOverdue: charges.daysOverdue, feeApplied: fee, ...(interest > 0 ? { interestApplied: interest } : {}), emailSent: false, processedAt: now.toISOString() });
+            const claim = { invoiceId: after.id, level, date, mutation: createMutationContext(session, body.reason) };
+            await postDunningFeeInTransaction(transaction, session.scope, { ...claim, fee });
+            await postDunningInterestInTransaction(transaction, session.scope, { ...claim, interest });
           }
         }
         return after;

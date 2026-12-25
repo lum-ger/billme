@@ -10,7 +10,6 @@ import { calculateInvoiceTaxSnapshot } from '@billme/server-core';
 import { createPostgresPool, importDesktopSqliteToPostgres, sha256Hex, stableStringify } from '@billme/server-data';
 import { DEFAULT_SETTINGS } from '@billme/desktop-services/mockData';
 import { runMigrationCli } from '../../pglite-migration-cli/src/cli.js';
-import { createLocalBackend, LEGACY_SQLITE_MIGRATION_REQUIRED } from '../../../apps/desktop/electron/localBackend.js';
 import { PRODUCT_PROFILE } from '../../../apps/desktop/productProfile.js';
 import { repoRoot, seedMember, startHostedServer, uniqueEmail } from './server-fixtures.js';
 import { startLite } from './harness.js';
@@ -26,8 +25,8 @@ import { issueInvoice } from './fixtures.js';
  * migrated with the real CLI entry and opened by the real desktop backend.
  *
  * How this can fail (each one has a test below):
- * - the app opening a PGlite directory next to an unmigrated SQLite file and starting
- *   empty (the user "loses" everything), or touching the SQLite file at all
+ * - the app starting empty next to an unmigrated SQLite file instead of taking it over at
+ *   the first start (the user "loses" everything), or touching the SQLite file at all
  * - the CLI overwriting an existing target, leaving a half-written target that the
  *   app then opens, deleting or modifying the source, producing no usable backup
  * - rows lost or altered on the way: clients and addresses, invoices with their items,
@@ -214,13 +213,21 @@ describe('SQLite v0.4.0 to PGlite', () => {
   after(async () => { await Promise.all(roots.map((dir) => rm(dir, { recursive: true, force: true }))); });
 
   describe('before the migration', () => {
-    test('the desktop backend refuses to start next to an unmigrated SQLite file and says how to migrate; nothing is created or touched', async () => {
-      const error = await createLocalBackend({ userDataPath: root, profile: PRODUCT_PROFILE }).then(() => null, (e: Error & { code?: string }) => e);
-      assert.equal(error?.code, LEGACY_SQLITE_MIGRATION_REQUIRED);
-      assert.match(error?.message ?? '', /billme-pglite-migrate --product lite --source/);
-      assert.match(error?.message ?? '', /billme\.sqlite/);
-      assert.equal(existsSync(target), false, 'an empty PGlite directory would hide the user\'s data');
-      assert.equal(sha256File(source), sourceHash, 'the SQLite file was modified');
+    test('the desktop app takes an unmigrated SQLite file over at its first start, with a backup, and leaves the file alone', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'billme-it-migration-start-'));
+      roots.push(dir);
+      const old = join(dir, PRODUCT_PROFILE.dbFileName);
+      createV040Database(old, buildBook());
+      const hash = sha256File(old);
+      const h = await startLite(null, 'migration-start', dir);
+      try {
+        assert.equal((await h.api.invoices.list()).length, 3);
+        assert.deepEqual((await h.api.clients.list()).map((c) => c.company).sort(), ['Bestandskunde AG', 'Zweitkunde & Söhne']);
+      } finally { await h.close({ keepData: true }); }
+      assert.equal(sha256File(old), hash, 'the SQLite file was modified');
+      const backups = await readdir(join(dir, 'backups'));
+      assert.equal(backups.length, 1);
+      assert.deepEqual(tableCounts(join(dir, 'backups', backups[0]!)), tableCounts(old));
     });
 
     test('bad command lines exit with the right code and print usage', async () => {

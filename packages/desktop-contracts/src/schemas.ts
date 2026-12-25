@@ -523,19 +523,6 @@ export const businessReportingProfileSchema = z
     }
   });
 
-const isValidIban = (value: string): boolean => {
-  const iban = value.replace(/\s/g, '').toUpperCase();
-  if (!iban) return true;
-  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(iban)) return false;
-  const rearranged = iban.slice(4) + iban.slice(0, 4);
-  let remainder = 0;
-  for (const char of rearranged) {
-    const digits = /[A-Z]/.test(char) ? String(char.charCodeAt(0) - 55) : char;
-    for (const digit of digits) remainder = (remainder * 10 + Number(digit)) % 97;
-  }
-  return remainder === 1;
-};
-
 /** DATEV-Buchungsstapel for the tax advisor; the bounds mirror the formatter in `@billme/accounting-engine/datev-export`. */
 export const datevSettingsSchema = z.object({
   consultantNumber: z.string().trim().regex(/^\d{4,7}$/, 'Beraternummer: 4 bis 7 Ziffern.').refine((value) => Number(value) >= 1001, 'Beraternummer ab 1001.'),
@@ -569,8 +556,9 @@ const appSettingsBaseSchema = z.object({
     .default({ categories: [] }),
   finance: z.object({
     bankName: z.string(),
-    iban: z.string().refine(isValidIban, 'Ungültige IBAN.'),
-    bic: z.string().refine((value) => !value.trim() || /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(value.trim()), 'Ungültige BIC.'),
+    // Checked when they change (settingsMasterdataError): values stored before the check existed must stay readable.
+    iban: z.string(),
+    bic: z.string(),
     taxId: z.string(),
     vatId: z.string(),
     registerCourt: z.string(),

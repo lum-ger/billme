@@ -28,6 +28,8 @@ export default defineConfig(({ mode }) => {
           external: [
             'keytar',
             'electron-updater',
+            // Only the fallback of the SQLite takeover for plain Node; Electron has SQLite built in.
+            'better-sqlite3',
             // Keep PGlite external so electron-builder can unpack its WASM/data assets.
             '@electric-sql/pglite',
           ],

@@ -381,6 +381,10 @@ export interface BusinessOnboardingProps {
   productName?: string;
   submitLabel?: string;
   edition?: 'lite' | 'pro';
+  /** Next number of each range as it will be printed, without the prefix. */
+  nextNumbers?: { invoice: string; offer: string };
+  /** The profile was derived, not chosen (data taken over from 0.4.0): opens on it with every field shown. */
+  confirmReportingProfile?: boolean;
 }
 
 export const BusinessOnboarding: React.FC<BusinessOnboardingProps> = ({
@@ -391,23 +395,26 @@ export const BusinessOnboarding: React.FC<BusinessOnboardingProps> = ({
   productName = 'Billme',
   submitLabel = 'Einrichtung abschließen',
   edition = 'pro',
+  nextNumbers = { invoice: '001', offer: '001' },
+  confirmReportingProfile = false,
 }) => {
   const [draft, setDraft] = React.useState(() => withReportingProfile(initialData));
-  const [stepIndex, setStepIndex] = React.useState(() => getInitialStepIndex(initialData));
+  const initialStepIndex = Math.min(getInitialStepIndex(initialData), confirmReportingProfile ? 1 : 2);
+  const [stepIndex, setStepIndex] = React.useState(initialStepIndex);
   const [errors, setErrors] = React.useState<Partial<Record<FieldPath, string>>>({});
   const [pendingFocusId, setPendingFocusId] = React.useState<string | null>(null);
-  const [reportingProfileExpanded, setReportingProfileExpanded] = React.useState(false);
+  const [reportingProfileExpanded, setReportingProfileExpanded] = React.useState(confirmReportingProfile);
   const [dismissed, setDismissed] = React.useState(false);
   const [savingDraft, setSavingDraft] = React.useState(false);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     setDraft(withReportingProfile(initialData));
-    setStepIndex(getInitialStepIndex(initialData));
+    setStepIndex(initialStepIndex);
     setErrors({});
     setPendingFocusId(null);
-    setReportingProfileExpanded(false);
-  }, [edition, initialData]);
+    setReportingProfileExpanded(confirmReportingProfile);
+  }, [confirmReportingProfile, edition, initialData, initialStepIndex]);
 
   React.useEffect(() => {
     if (Object.keys(errors).some((field) => field.startsWith('businessReportingProfile.'))) {
@@ -1077,9 +1084,9 @@ export const BusinessOnboarding: React.FC<BusinessOnboardingProps> = ({
                       </p>
                     </div>
                     <div className="border-b border-dashed border-border py-2.5">
-                      <p className="text-caption text-muted">Erste Nummern</p>
+                      <p className="text-caption text-muted">Nächste Nummern</p>
                       <p className="mt-0.5 text-control text-foreground">
-                        Rechnung {examplePrefix(trim(draft.numbers.invoicePrefix) || 'RE-')}001 · Angebot {examplePrefix(trim(draft.numbers.offerPrefix) || 'ANG-')}001
+                        Rechnung {examplePrefix(trim(draft.numbers.invoicePrefix) || 'RE-')}{nextNumbers.invoice} · Angebot {examplePrefix(trim(draft.numbers.offerPrefix) || 'ANG-')}{nextNumbers.offer}
                       </p>
                     </div>
                   </div>

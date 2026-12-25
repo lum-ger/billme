@@ -582,6 +582,11 @@ for (const product of PRODUCTS) describe(`invoices (${product})`, () => {
       assert.ok(rows.some((row) => row.startsWith(`${invoice.id},${invoice.number},Export Rechnung`)));
       assert.ok((await h.raw('GET', '/documents/export.csv?kind=offer')).text.includes(offer.number));
       assert.equal((await h.raw('GET', '/documents/export.csv?kind=receipt')).status, 400);
+
+      // A client name is foreign text: a spreadsheet must show it, not run it as a formula.
+      const formula = await issueInvoice(h.api, { client: '=HYPERLINK("http://example.test";"Rechnung")' });
+      const formulaRow = (await h.raw('GET', '/documents/export.csv?kind=invoice')).text.split('\n').find((row: string) => row.startsWith(formula.id));
+      assert.ok(formulaRow?.includes(`"'=HYPERLINK(""http://example.test"";""Rechnung"")"`), formulaRow);
       assert.equal((await fetch(`${h.connection.baseUrl}/api/v1/${product}/documents/export.csv?kind=invoice`)).status, 401);
     });
   });

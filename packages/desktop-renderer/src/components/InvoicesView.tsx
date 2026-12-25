@@ -48,6 +48,7 @@ import {
   getInvoiceTaxModeDefinition,
   resolveInvoiceTaxMode,
 } from '@billme/server-core/services';
+import { dunningLevelCharges } from '@billme/server-core/domain';
 
 const NOTE_PREFIX = 'Notiz: ';
 
@@ -262,7 +263,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
     invoiceId: string;
     invoiceNumber: string;
     levelName: string;
-    fee: number;
+    charges: string;
   } | null>(null);
   const [isCreatingReminder, setIsCreatingReminder] = useState(false);
   const [dunningLetter, setDunningLetter] = useState<{ invoiceId: string; invoiceNumber: string; level: number } | null>(null);
@@ -964,18 +965,31 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
       );
   };
 
-  const handleCreateReminder = () => {
+  const handleCreateReminder = async () => {
       if (!selectedDocument || documentType !== 'invoice') return;
       const currentLevel = selectedDocument.dunningLevel || 0;
       const nextLevel = currentLevel + 1;
       const levelConfig = dunningLevels.find(l => l.id === nextLevel);
       if (!levelConfig) return;
-      setReminderConfirmation({
-        invoiceId: selectedDocument.id,
-        invoiceNumber: selectedDocument.number,
-        levelName: levelConfig?.name ?? 'Mahnung',
-        fee: levelConfig?.fee ?? 0,
-      });
+      try {
+        const invoice = selectedDocument as Invoice;
+        const { history } = await ipc.dunning.getInvoiceStatus({ invoiceId: invoice.id });
+        const { fee, interest } = dunningLevelCharges({
+          invoice, level: nextLevel, levels: dunningLevels, history, today: new Date(),
+          baseInterestRatePercent: dunningSettings?.baseInterestRatePercent,
+          credited: invoices
+            .filter((document) => document.documentKind === 'credit_note' && document.sourceDocumentId === invoice.id && document.status !== 'draft')
+            .reduce((sum, document) => sum + Math.abs(document.amount), 0),
+        });
+        setReminderConfirmation({
+          invoiceId: invoice.id,
+          invoiceNumber: invoice.number,
+          levelName: levelConfig.name,
+          charges: `Gebühr: ${formatCurrency(fee)}${interest > 0 ? `, Verzugszinsen: ${formatCurrency(interest)}` : ''}`,
+        });
+      } catch (error) {
+        notify('error', `Mahnung konnte nicht vorbereitet werden: ${error instanceof Error ? error.message : String(error)}`);
+      }
   };
 
   const handleConfirmReminder = async () => {
@@ -991,7 +1005,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
       const nextLevel = (invoice.dunningLevel || 0) + 1;
       const historyEntry = {
           date: localIsoDate(),
-          action: `${reminderConfirmation.levelName} erstellt (+${formatCurrency(reminderConfirmation.fee)})`,
+          action: `${reminderConfirmation.levelName} erstellt (${reminderConfirmation.charges})`,
       };
       try {
         await upsertInvoice.mutateAsync({
@@ -1029,7 +1043,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
         <ConfirmDialog
           open
           title="Mahnung erstellen"
-          description={`${reminderConfirmation.levelName} erstellen für ${reminderConfirmation.invoiceNumber}? Gebühr: ${formatCurrency(reminderConfirmation.fee)}`}
+          description={`${reminderConfirmation.levelName} erstellen für ${reminderConfirmation.invoiceNumber}? ${reminderConfirmation.charges}`}
           confirmLabel="Erstellen"
           onConfirm={() => void handleConfirmReminder()}
           onCancel={() => setReminderConfirmation(null)}
@@ -1936,7 +1950,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                                   <AlertTriangle size={16} className="shrink-0" aria-hidden="true" />
                                   <p className="min-w-0 flex-1 font-medium">Zahlung überfällig</p>
                                   {dunningLevels.some((level) => level.id === (selectedDocument.dunningLevel || 0) + 1) ? (
-                                    <Button variant="secondary" size="sm" onClick={handleCreateReminder}>
+                                    <Button variant="secondary" size="sm" onClick={() => void handleCreateReminder()}>
                                         Mahnung erstellen
                                     </Button>
                                   ) : (selectedDocument.dunningLevel ?? 0) > 0 ? (

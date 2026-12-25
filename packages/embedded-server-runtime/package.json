@@ -26,6 +26,10 @@
       "types": "./src/discovery.ts",
       "default": "./src/discovery.ts"
     },
+    "./legacySqlite": {
+      "types": "./src/legacySqlite.ts",
+      "default": "./src/legacySqlite.ts"
+    },
     "./lifecycleCoordinator": {
       "types": "./src/lifecycleCoordinator.ts",
       "default": "./src/lifecycleCoordinator.ts"

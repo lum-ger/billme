@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { dunningDeliverySchema, isInvoiceOverdue, localIsoDate, type AccountingMutationContext, type DunningDeliveryPort, type TenantScope } from '@billme/server-core';
-import { createPostgresDunningHistoryRepository, createPostgresInvoiceRepository } from './billing.js';
+import { dunningDeliverySchema, dunningLevelCharges, isInvoiceOverdue, localIsoDate, type AccountingMutationContext, type DunningDeliveryPort, type DunningLevel, type TenantScope } from '@billme/server-core';
+import { createPostgresDunningHistoryRepository, createPostgresInvoiceRepository, creditedAmount, getServerSettings } from './billing.js';
 import { createPostgresAuditLogPort } from './audit.js';
 import { postDunningFeeInTransaction, postDunningInterestInTransaction } from './proAccountingRepository.js';
 import { runInTransaction, type PostgresQueryable, type PostgresTransactionClient } from './connection.js';
@@ -69,7 +69,19 @@ export const createPostgresDunningDelivery = (db: PostgresQueryable): DunningDel
 export const resolveDunningDelivery = (db: PostgresQueryable, scope: TenantScope, id: string, accepted: boolean, mutation: AccountingMutationContext) => runInTransaction(db, async (client) => {
   const row = await lockDelivery(client, scope, id);
   if (!row || !(row.state === 'unknown' || (row.state === 'sending' && String(row.lease_expires_at) < stamp()))) throw new Error('Dieser Versand kann derzeit nicht abgeglichen werden. Bitte neu laden.');
-  if (accepted) await createPostgresDunningDelivery(client).finish(scope, id, { invoiceId: String(row.invoice_id), invoiceNumber: String(row.invoice_number), dunningLevel: Number(row.level), daysOverdue: 0, feeApplied: 0, emailSent: true, processedAt: stamp() }, mutation);
+  if (accepted) {
+    const invoice = await createPostgresInvoiceRepository(client).getById(scope, String(row.invoice_id));
+    if (!invoice) throw new Error('DUNNING_INVOICE_MISSING');
+    const dunning: { levels?: DunningLevel[]; baseInterestRatePercent?: number } | undefined = JSON.parse((await getServerSettings(client, scope.tenantId))?.settingsJson ?? '{}').dunning;
+    const level = Number(row.level);
+    // The letter left when the delivery was last touched; interest and days are those it claimed, not those of today.
+    const { interest, daysOverdue } = dunningLevelCharges({
+      invoice, level, levels: dunning?.levels ?? [], baseInterestRatePercent: dunning?.baseInterestRatePercent,
+      history: await createPostgresDunningHistoryRepository(client).listByInvoice(scope, invoice.id),
+      credited: await creditedAmount(client, scope, invoice.id), today: new Date(String(row.updated_at)),
+    });
+    await createPostgresDunningDelivery(client).finish(scope, id, { invoiceId: invoice.id, invoiceNumber: String(row.invoice_number), dunningLevel: level, daysOverdue, feeApplied: 0, interestApplied: interest, emailSent: true, processedAt: stamp() }, mutation);
+  }
   else { await client.query("UPDATE dunning_deliveries SET state='failed',updated_at=$1,error=NULL WHERE id=$2", [stamp(), id]); await createPostgresAuditLogPort(client).append(scope, { occurredAt: stamp(), action: 'invoice.dunning_delivery_reviewed', reason: mutation.reason, actor: mutation.actor!, subject: { entityType: 'invoice', entityId: String(row.invoice_id), tenantId: scope.tenantId }, change: { before: map(row), after: { accepted: false } } }); }
   return { ok: true as const };
 });

@@ -39,15 +39,30 @@ export interface AuditChainVerificationResult {
   headHash: string | null;
 }
 
-const parseJson = <T>(value: string | null, fallback: T): T => {
-  if (!value) {
-    return fallback;
-  }
-
+/**
+ * Up to v0.4.0 the desktop wrote undefined values into its audit JSON as a bare `undefined`, which is not JSON.
+ * Those rows stay as they are (the hash covers exactly that text) and read as null.
+ */
+export const parseAuditJson = (value: string | null): unknown => {
+  if (!value) return null;
   try {
-    return JSON.parse(value) as T;
+    return JSON.parse(value);
   } catch {
-    return fallback;
+    try {
+      return JSON.parse(value.replace(/"(?:[^"\\]|\\.)*"|\bundefined\b/g, (token) => token === "undefined" ? "null" : token));
+    } catch {
+      return null;
+    }
+  }
+};
+
+const isJson = (value: string | null): boolean => {
+  if (!value) return true;
+  try {
+    JSON.parse(value);
+    return true;
+  } catch {
+    return false;
   }
 };
 
@@ -128,15 +143,20 @@ export const verifyAuditChainRows = (
       entityId: row.entity_id,
       action: row.action,
       reason: row.reason ?? null,
-      before: parseJson(row.before_json, null),
-      after: parseJson(row.after_json, null),
+      before: parseAuditJson(row.before_json),
+      after: parseAuditJson(row.after_json),
       prevHash: row.prev_hash ?? null,
       actor: row.actor,
     };
 
-    const computedHash = sha256Hex(
-      `${row.prev_hash ?? ""}:${stableStringify(payload)}`,
-    );
+    // Rows of v0.4.0 that are not JSON were hashed from the stored text itself.
+    const text = isJson(row.before_json) && isJson(row.after_json)
+      ? stableStringify(payload)
+      : `{${Object.entries({ ...payload, before: undefined, after: undefined })
+        .sort(([left], [right]) => (left < right ? -1 : 1))
+        .map(([key, value]) => `${JSON.stringify(key)}:${key === "before" ? row.before_json ?? "null" : key === "after" ? row.after_json ?? "null" : JSON.stringify(value)}`)
+        .join(",")}}`;
+    const computedHash = sha256Hex(`${row.prev_hash ?? ""}:${text}`);
     if (computedHash !== row.hash) {
       errors.push({ sequence: row.sequence, message: "hash mismatch" });
     }
@@ -168,8 +188,8 @@ const rowToAuditEntry = (
     tenantId: subject.tenantId ?? scope.tenantId,
   },
   change: {
-    before: parseJson(row.before_json, null),
-    after: parseJson(row.after_json, null),
+    before: parseAuditJson(row.before_json),
+    after: parseAuditJson(row.after_json),
   },
   prevHash: row.prev_hash,
   hash: row.hash,

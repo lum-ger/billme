@@ -2,9 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
-import type Database from 'better-sqlite3';
 import type { ServerProduct, Tenant } from '@billme/server-core';
 import type { ServerDatabase } from '../database.js';
+import { openSqliteSource, type SqliteSource } from '../sqliteSource.js';
 import {
   importDesktopSqliteToServerDatabase,
   type DesktopSqliteImportOptions,
@@ -43,25 +43,14 @@ export interface PgliteMigrationOptions {
   /** Optional explicit backup destination. It must not already exist. */
   readonly backupPath?: string;
   readonly now?: () => string;
-  readonly openSqlite?: (sqlitePath: string) => Database.Database | Promise<Database.Database>;
-  readonly backupSqlite?: (database: Database.Database, destinationPath: string) => Promise<void>;
+  readonly openSqlite?: (sqlitePath: string) => SqliteSource | Promise<SqliteSource>;
+  readonly backupSqlite?: (database: SqliteSource, destinationPath: string) => Promise<void>;
   readonly createDatabase?: (dataDir: string) => Promise<ServerDatabase>;
   readonly importSqlite?: (options: DesktopSqliteImportOptions) => Promise<DesktopSqliteImportResult>;
 }
 
-const defaultOpenSqlite = async (sqlitePath: string): Promise<Database.Database> => {
-  const module = await import('better-sqlite3');
-  const Sqlite = module.default as unknown as new (
-    path: string,
-    options?: { readonly?: boolean; fileMustExist?: boolean },
-  ) => Database.Database;
-  return new Sqlite(sqlitePath, { readonly: true, fileMustExist: true });
-};
-
-const defaultBackupSqlite = async (database: Database.Database, destinationPath: string): Promise<void> => {
-  const backup = (database as Database.Database & { backup?: (path: string) => Promise<unknown> }).backup;
-  if (typeof backup !== 'function') throw new Error('SQLite driver does not support consistent backups');
-  await backup.call(database, destinationPath);
+const defaultBackupSqlite = async (database: SqliteSource, destinationPath: string): Promise<void> => {
+  await database.backup(destinationPath);
 };
 
 const defaultCreateDatabase = async (dataDir: string): Promise<ServerDatabase> => {
@@ -152,10 +141,10 @@ export const migrateSqliteToPglite = async (
   if (existsSync(backupPath)) throw new Error(`Backup target already exists; refusing to overwrite: ${backupPath}`);
   const stagingDirectory = `${targetDataDir}.staging-${migrationId}`;
   const backup = options.backupSqlite ?? defaultBackupSqlite;
-  const openSqlite = options.openSqlite ?? defaultOpenSqlite;
+  const openSqlite = options.openSqlite ?? openSqliteSource;
   const createDatabase = options.createDatabase ?? defaultCreateDatabase;
   const importSqlite = options.importSqlite ?? importDesktopSqliteToServerDatabase;
-  let sourceDatabase: Database.Database | undefined;
+  let sourceDatabase: SqliteSource | undefined;
   let database: ServerDatabase | undefined;
   let activated = false;
 

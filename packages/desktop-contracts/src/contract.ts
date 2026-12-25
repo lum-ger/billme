@@ -228,6 +228,7 @@ const dunningHistoryEntrySchema = z.object({
   dunningLevel: z.number(),
   daysOverdue: z.number(),
   feeApplied: z.number(),
+  interestApplied: z.number().optional(),
   emailSent: z.boolean(),
   emailLogId: z.string().optional(),
   processedAt: z.string(),

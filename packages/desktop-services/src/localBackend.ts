@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { EmbeddedConnectionResult } from '@billme/desktop-contracts/embeddedConnection';
 import type {
@@ -7,10 +6,11 @@ import type {
   RestorePgliteDataDirResult,
   StartEmbeddedServerOptions,
 } from '@billme/embedded-server-runtime';
+import { takeOverLegacySqlite } from '@billme/embedded-server-runtime/legacySqlite';
 import { startEmbeddedRuntimeCoordinator } from '@billme/embedded-server-runtime/lifecycleCoordinator';
 import { DEFAULT_SETTINGS } from './mockData';
 
-export const LEGACY_SQLITE_MIGRATION_REQUIRED = 'LOCAL_BACKEND_MIGRATION_REQUIRED';
+export const LEGACY_SQLITE_MIGRATION_FAILED = 'LOCAL_BACKEND_MIGRATION_FAILED';
 
 type LocalProduct = 'lite' | 'pro';
 
@@ -63,31 +63,6 @@ const LOCAL_TENANT = {
 
 type EmbeddedDatabase = Parameters<NonNullable<StartEmbeddedServerOptions['initializeDatabase']>>[0];
 
-const quoteMigrationPath = (pathValue: string, platform: NodeJS.Platform = process.platform): string => {
-  if (platform === 'win32') {
-    const escaped = pathValue
-      .replace(/(\\*)"/g, '$1$1\\"')
-      .replace(/(\\+)$/g, '$1$1');
-    return `"${escaped}"`;
-  }
-  return `'${pathValue.replaceAll("'", "'\\''")}'`;
-};
-
-const formatMigrationCommand = (
-  product: LocalProduct,
-  sourcePath: string,
-  targetDataDir: string,
-  platform: NodeJS.Platform = process.platform,
-): string => [
-  'billme-pglite-migrate',
-  '--product',
-  product,
-  '--source',
-  quoteMigrationPath(sourcePath, platform),
-  '--target',
-  quoteMigrationPath(targetDataDir, platform),
-].join(' ');
-
 const initializeLocalIdentity = async (
   product: LocalProduct,
   database: EmbeddedDatabase,
@@ -131,17 +106,13 @@ export const createLocalBackend = async (
   const legacySqlitePath = join(dependencies.userDataPath, profile.dbFileName);
   const activePglitePath = join(dependencies.userDataPath, profile.dataDirName);
 
-  // v0.4.0 and earlier stored data in SQLite; never start empty on top of it.
-  if (!existsSync(activePglitePath) && existsSync(legacySqlitePath)) {
-    throw new LocalBackendError(
-      LEGACY_SQLITE_MIGRATION_REQUIRED,
-      [
-        'Eine bestehende SQLite-Datenbank wurde gefunden, aber noch nicht nach PGlite migriert.',
-        'Die App bleibt geschlossen, damit keine Daten überschrieben werden.',
-        `Führen Sie einmal aus: ${formatMigrationCommand(product, legacySqlitePath, activePglitePath)}`,
-      ].join(' '),
-    );
-  }
+  // v0.4.0 and earlier stored data in SQLite; never start empty next to it.
+  await takeOverLegacySqlite({
+    sqlitePath: legacySqlitePath,
+    dataDir: activePglitePath,
+    product,
+    tenant: { id: profile.localTenantId, ...LOCAL_TENANT[product] },
+  }).catch((error: Error) => { throw new LocalBackendError(LEGACY_SQLITE_MIGRATION_FAILED, error.message); });
 
   const start = dependencies.startEmbeddedServer ??
     (await import('@billme/embedded-server-runtime')).startEmbeddedServer;

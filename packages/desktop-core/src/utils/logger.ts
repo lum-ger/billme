@@ -1,26 +1,6 @@
 import fs from 'fs';
 import path from 'path';
 
-const resolveElectronApp = (): { getPath(name: 'userData'): string } | null => {
-  if (typeof process === 'undefined' || !process.versions?.electron) {
-    return null;
-  }
-
-  try {
-    const dynamicRequire = Function('return typeof require !== "undefined" ? require : null;')() as
-      | ((id: string) => unknown)
-      | null;
-    const electron = dynamicRequire?.('electron') as {
-      app?: {
-        getPath(name: 'userData'): string;
-      };
-    } | null | undefined;
-    return electron?.app ?? null;
-  } catch {
-    return null;
-  }
-};
-
 type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 interface LogEntry {
@@ -36,40 +16,17 @@ interface LogEntry {
 }
 
 class Logger {
-  private logDir: string | null;
-  private logFile: string | null;
-  private isDev: boolean;
+  private logDir: string | null = null;
+  private readonly isDev = typeof process === 'undefined' || process.env.NODE_ENV !== 'production';
 
-  constructor() {
-    this.isDev = typeof process === 'undefined' || process.env.NODE_ENV !== 'production';
-    this.logDir = null;
-    this.logFile = null;
-
-    try {
-      const electronApp = resolveElectronApp();
-      if (!electronApp?.getPath) {
-        throw new Error('Electron app runtime unavailable');
-      }
-      this.logDir = path.join(electronApp.getPath('userData'), 'logs');
-    } catch {
-      if (typeof process !== 'undefined' && typeof process.cwd === 'function') {
-        this.logDir = path.join(process.cwd(), '.test-logs');
-      }
-    }
-
-    if (this.logDir) {
-      this.logFile = path.join(this.logDir, `app-${new Date().toISOString().split('T')[0]}.log`);
-    }
-    this.ensureLogDir();
+  /** Without a folder the logger only writes to the console; the app sets it once its data folder is known. */
+  setLogDir(dir: string) {
+    fs.mkdirSync(dir, { recursive: true });
+    this.logDir = dir;
   }
 
-  private ensureLogDir() {
-    if (!this.logDir) {
-      return;
-    }
-    if (!fs.existsSync(this.logDir)) {
-      fs.mkdirSync(this.logDir, { recursive: true });
-    }
+  get filePath(): string | null {
+    return this.logDir && path.join(this.logDir, `app-${new Date().toISOString().split('T')[0]}.log`);
   }
 
   private write(level: LogLevel, context: string, message: string, data?: unknown, error?: Error) {
@@ -88,9 +45,9 @@ class Logger {
       if (error) console.error(error);
     }
 
-    if (this.logFile) {
+    if (this.filePath) {
       try {
-        fs.appendFileSync(this.logFile, JSON.stringify(entry) + '\n');
+        fs.appendFileSync(this.filePath, JSON.stringify(entry) + '\n');
       } catch (writeError) {
         console.error('Failed to write to log file:', writeError);
         console.error('Original log entry:', entry);

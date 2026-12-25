@@ -4,6 +4,9 @@ import { createPostgresPool } from "./connection";
 import { runDrizzleMigrations } from "./migrations";
 import {
   createPostgresAuditLogPort,
+  parseAuditJson,
+  sha256Hex,
+  verifyAuditChainRows,
   verifyPostgresAuditChain,
 } from "./audit";
 
@@ -66,3 +69,27 @@ test(
     }
   },
 );
+
+/** A row as the desktop up to v0.4.0 stored and hashed it: undefined values as a bare `undefined`, which is not JSON. */
+const legacyRow = (afterJson: string) => {
+  const row = { sequence: 1, ts: '2026-02-01T10:00:00.000Z', entity_type: 'invoice', entity_id: 'i-1', action: 'invoice.create', reason: 'Rechnung', before_json: null, after_json: afterJson, prev_hash: null, actor: 'local' };
+  const payload = `{"action":"invoice.create","actor":"local","after":${afterJson},"before":null,"entityId":"i-1","entityType":"invoice","prevHash":null,"reason":"Rechnung","sequence":1,"ts":"2026-02-01T10:00:00.000Z"}`;
+  return { ...row, hash: sha256Hex(`:${payload}`) };
+};
+const legacyAfter = '{"items":[{"articleId":undefined,"description":"steht undefined im Text"}],"number":"RE-1","projectId":undefined}';
+
+test('audit rows of v0.4.0 with bare undefined values verify against the text they were hashed from', () => {
+  assert.deepEqual(verifyAuditChainRows([legacyRow(legacyAfter)]).errors, []);
+});
+
+test('a changed audit row of v0.4.0 is still reported', () => {
+  const row = legacyRow(legacyAfter);
+  assert.equal(verifyAuditChainRows([{ ...row, after_json: legacyAfter.replace('RE-1', 'RE-2') }]).ok, false);
+  assert.equal(verifyAuditChainRows([{ ...row, reason: 'anders' }]).ok, false);
+});
+
+test('audit JSON of v0.4.0 is readable: undefined reads as null, text stays text', () => {
+  assert.deepEqual(parseAuditJson(legacyAfter), { items: [{ articleId: null, description: 'steht undefined im Text' }], number: 'RE-1', projectId: null });
+  assert.equal(parseAuditJson('{kaputt'), null);
+  assert.equal(parseAuditJson(null), null);
+});

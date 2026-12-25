@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import type { Database as SqliteDatabaseType } from 'better-sqlite3';
+import { openSqliteSource, type SqliteSource as SqliteDatabaseType } from '../sqliteSource.js';
 import type { Pool } from 'pg';
 import { count, eq, sql } from 'drizzle-orm';
-import { billingLineItemSchema, createSingleTenantScope, type Client, type Invoice, type Offer, type RecurringProfile, type ServerProduct, type Tenant } from '@billme/server-core';
+import { billingLineItemSchema, clientSchema, createSingleTenantScope, invoiceSchema, offerSchema, recurringProfileSchema, type Client, type Invoice, type Offer, type RecurringProfile, type ServerProduct, type Tenant } from '@billme/server-core';
 import { DEFAULT_TAX_MODE } from '@billme/server-core/services';
 import { EUR_SOURCE_VERSION_2025, getCatalogForYear, type EurLineDef } from '@billme/desktop-services/eurCatalog';
 import { sha256Hex, stableStringify, verifyAuditChainRows, verifyPostgresAuditChain } from './audit.js';
@@ -20,6 +20,7 @@ import { withPostgresTransaction, type PostgresTransactionClient } from './conne
 import { schema, tryCreateDrizzle } from './drizzle.js';
 import { runPostgresMigrations } from './migrations.js';
 import { CANONICAL_LEDGER_ACCOUNTS, CANONICAL_TAX_CASES } from './canonicalCatalog.js';
+import { addDays, assertReadable, isLegacyEmailUsable, legacyDay, legacyOptionalDay, legacyText, withLegacyReportingProfile } from './legacyDesktopValues.js';
 import { importRawTenantRows, restoreIncomingInvoiceAccountingRows } from './oposImport.js';
 import { LEGACY_EUR_LINES_2025 } from './eurLegacyCatalog2025.js';
 import { remapLegacyEurDeductionColumns } from './eurFacts.js';
@@ -78,7 +79,6 @@ import {
   type ServerVatEvidenceRecord,
 } from './proAccounting.js';
 
-type SqliteDatabaseCtor = new (path: string, options?: { readonly?: boolean; fileMustExist?: boolean }) => SqliteDatabaseType;
 type SqliteTableRow = { name: string };
 
 type SqliteClientRow = { id: string; customer_number: string | null; company: string; contact_person: string; email: string; phone: string; address: string; status: Client['status']; avatar: string | null; tags_json: string; notes: string; tax_profile_json?: string | null };
@@ -287,7 +287,6 @@ const importableTables: ReadonlySet<string> = new Set<string>([
 ]);
 const systemTable = (name: string): boolean => name.startsWith('sqlite_') || name.startsWith('__drizzle_');
 const parseJson = <T>(value: string | null, fallback: T): T => { if (!value) return fallback; try { return JSON.parse(value) as T; } catch { return fallback; } };
-const loadSqliteModule = async (): Promise<SqliteDatabaseCtor> => { const module = await import('better-sqlite3'); return module.default as unknown as SqliteDatabaseCtor; };
 const sha256File = async (targetPath: string): Promise<string> => createHash('sha256').update(await readFile(targetPath)).digest('hex');
 const tableExists = (db: SqliteDatabaseType, table: string): boolean => Boolean((db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { name?: string } | undefined)?.name);
 const tableColumns = (db: SqliteDatabaseType, table: string): Set<string> => new Set((db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((column) => column.name));
@@ -522,6 +521,8 @@ export const detectUnsupportedSqliteTables = (tables: string[], countLookup: (ta
   return tables.filter((table) => !systemTable(table) && !importableTables.has(table)).map((table) => ({ table, rowCount: countLookup(table) })).filter((entry) => entry.rowCount > 0).sort((left, right) => left.table.localeCompare(right.table));
 };
 
+const today = (): string => new Date().toISOString().slice(0, 10);
+
 const loadClients = (db: SqliteDatabaseType, tenantId: string): Client[] => {
   if (!tableExists(db, 'clients')) return [];
   const clientRows = db.prepare('SELECT * FROM clients ORDER BY company ASC, id ASC').all() as SqliteClientRow[];
@@ -537,11 +538,37 @@ const loadClients = (db: SqliteDatabaseType, tenantId: string): Client[] => {
   for (const row of emailRows) { const list = emailsByClient.get(row.client_id) ?? []; list.push(row); emailsByClient.set(row.client_id, list); }
   for (const row of projectRows) { const list = projectsByClient.get(row.client_id) ?? []; list.push(row); projectsByClient.set(row.client_id, list); }
   for (const row of activityRows) { const list = activitiesByClient.get(row.client_id) ?? []; list.push(row); activitiesByClient.set(row.client_id, list); }
-  return clientRows.map((row) => ({ id: row.id, tenantId, customerNumber: row.customer_number ?? undefined, company: row.company, contactPerson: row.contact_person, email: row.email, phone: row.phone, address: row.address, status: row.status, avatar: row.avatar ?? undefined, tags: parseJson(row.tags_json, []), notes: row.notes, taxProfile: parseJson(row.tax_profile_json ?? null, undefined), addresses: (addressesByClient.get(row.id) ?? []).map((address) => ({ id: address.id, clientId: address.client_id, label: address.label, kind: address.kind, company: address.company ?? undefined, contactPerson: address.contact_person ?? undefined, street: address.street, line2: address.line2 ?? undefined, zip: address.zip, city: address.city, country: address.country, isDefaultBilling: Boolean(address.is_default_billing), isDefaultShipping: Boolean(address.is_default_shipping) })), emails: (emailsByClient.get(row.id) ?? []).map((email) => ({ id: email.id, clientId: email.client_id, label: email.label, kind: email.kind, email: email.email, isDefaultGeneral: Boolean(email.is_default_general), isDefaultBilling: Boolean(email.is_default_billing) })), projects: (projectsByClient.get(row.id) ?? []).map((project) => ({ id: project.id, clientId: project.client_id, code: project.code ?? undefined, name: project.name, status: project.status as Client['projects'][number]['status'], budget: project.budget, startDate: project.start_date, endDate: project.end_date ?? undefined, description: project.description ?? undefined, archivedAt: project.archived_at ?? undefined, createdAt: project.created_at ?? undefined, updatedAt: project.updated_at ?? undefined })), activities: (activitiesByClient.get(row.id) ?? []).map((activity) => ({ id: activity.id, clientId: activity.client_id, type: activity.type, content: activity.content, date: activity.date, author: activity.author })) }));
+  return clientRows.map((row) => assertReadable(clientSchema, { id: row.id, tenantId, customerNumber: row.customer_number ?? undefined, company: legacyText(row.company, row.contact_person.trim() || 'Unbekannt'), contactPerson: row.contact_person, email: row.email, phone: row.phone, address: row.address, status: row.status, avatar: row.avatar ?? undefined, tags: parseJson(row.tags_json, []), notes: row.notes, taxProfile: parseJson(row.tax_profile_json ?? null, undefined), addresses: (addressesByClient.get(row.id) ?? []).map((address) => ({ id: address.id, clientId: address.client_id, label: legacyText(address.label, 'Adresse'), kind: address.kind, company: address.company ?? undefined, contactPerson: address.contact_person ?? undefined, street: address.street, line2: address.line2 ?? undefined, zip: address.zip, city: address.city, country: address.country, isDefaultBilling: Boolean(address.is_default_billing), isDefaultShipping: Boolean(address.is_default_shipping) })), emails: (emailsByClient.get(row.id) ?? []).filter((email) => isLegacyEmailUsable(email.email)).map((email) => ({ id: email.id, clientId: email.client_id, label: legacyText(email.label, 'E-Mail'), kind: email.kind, email: email.email, isDefaultGeneral: Boolean(email.is_default_general), isDefaultBilling: Boolean(email.is_default_billing) })), projects: (projectsByClient.get(row.id) ?? []).map((project) => ({ id: project.id, clientId: project.client_id, code: project.code ?? undefined, name: legacyText(project.name, 'Projekt'), status: project.status as Client['projects'][number]['status'], budget: project.budget, startDate: legacyDay(project.start_date, legacyDay(project.created_at, today())), endDate: legacyOptionalDay(project.end_date), description: project.description ?? undefined, archivedAt: project.archived_at || undefined, createdAt: project.created_at || undefined, updatedAt: project.updated_at || undefined })), activities: (activitiesByClient.get(row.id) ?? []).map((activity) => ({ id: activity.id, clientId: activity.client_id, type: activity.type, content: legacyText(activity.content, '–'), date: legacyDay(activity.date, today()), author: legacyText(activity.author, 'Unbekannt') })) } as Client, `Kunde ${row.company || row.id}`));
 };
 
-const loadInvoices = (db: SqliteDatabaseType, tenantId: string): LoadedInvoice[] => {
+/**
+ * Up to v0.4.0 a draft could have an empty client id, and deleting a client left its id on the documents. Such a
+ * document is imported without the link; name, address and customer number are stored on the document itself.
+ * An id that belongs to a client already in the target stays, so the cross-tenant check refuses it.
+ */
+type ClientLink = (id: string | null) => string | undefined;
+const loadClientLink = async (client: ImportQueryable, db: SqliteDatabaseType): Promise<ClientLink> => {
+  const ids = (sqlText: string) => (db.prepare(sqlText).all() as Array<{ id: string }>).map((row) => row.id);
+  const known = new Set(tableExists(db, 'clients') ? ids('SELECT id FROM clients') : []);
+  for (const table of ['invoices', 'offers'].filter((name) => tableExists(db, name))) {
+    for (const id of ids(`SELECT DISTINCT client_id AS id FROM ${table} WHERE client_id <> ''`)) {
+      if (known.has(id)) continue;
+      const target = await requireImportDrizzle(client).select({ id: schema.clients.id }).from(schema.clients).where(eq(schema.clients.id, id));
+      if (target.length > 0) known.add(id);
+    }
+  }
+  return (id) => id && known.has(id) ? id : undefined;
+};
+
+/** The terms v0.4.0 printed on documents; a missing due date or validity is counted from the document date with them. */
+const paymentTermsDays = (db: SqliteDatabaseType): number => {
+  const days = Number(parseJson<{ legal?: { paymentTermsDays?: number } }>(loadSettingsJson(db), {}).legal?.paymentTermsDays ?? 14);
+  return Number.isInteger(days) && days >= 0 ? days : 14;
+};
+
+const loadInvoices = (db: SqliteDatabaseType, tenantId: string, clientId: ClientLink): LoadedInvoice[] => {
   if (!tableExists(db, 'invoices')) return [];
+  const termsDays = paymentTermsDays(db);
   const rows = db.prepare('SELECT * FROM invoices ORDER BY date DESC, created_at DESC').all() as SqliteInvoiceRow[];
   const itemRows = tableExists(db, 'invoice_items') ? (db.prepare('SELECT * FROM invoice_items ORDER BY invoice_id, position ASC').all() as SqliteInvoiceItemRow[]) : [];
   const paymentRows = tableExists(db, 'invoice_payments') ? (db.prepare('SELECT * FROM invoice_payments ORDER BY invoice_id, date DESC').all() as SqliteInvoicePaymentRow[]) : [];
@@ -549,10 +576,10 @@ const loadInvoices = (db: SqliteDatabaseType, tenantId: string): LoadedInvoice[]
   const paymentsByInvoice = new Map<string, SqliteInvoicePaymentRow[]>();
   for (const row of itemRows) { const list = itemsByInvoice.get(row.invoice_id) ?? []; list.push(row); itemsByInvoice.set(row.invoice_id, list); }
   for (const row of paymentRows) { const list = paymentsByInvoice.get(row.invoice_id) ?? []; list.push(row); paymentsByInvoice.set(row.invoice_id, list); }
-  return rows.map((row) => ({
-    invoice: { kind: 'invoice', id: row.id, tenantId, clientId: row.client_id ?? undefined, clientNumber: row.client_number ?? undefined, projectId: row.project_id ?? undefined, number: row.number, documentKind: row.document_kind ?? 'invoice', sourceDocumentId: row.source_document_id ?? undefined, rootDocumentId: row.root_document_id ?? (row.document_kind === 'order_confirmation' || row.document_kind === 'delivery_note' ? undefined : row.id), revisionOfId: row.revision_of_id ?? undefined, revisionNumber: row.revision_number ?? 0, client: row.client, clientEmail: row.client_email, clientAddress: row.client_address ?? undefined, billingAddress: parseJson(row.billing_address_json, undefined), shippingAddress: parseJson(row.shipping_address_json, undefined), taxMode: row.tax_mode ?? DEFAULT_TAX_MODE, taxMeta: parseJson(row.tax_meta_json ?? null, undefined), taxSnapshot: parseJson(row.tax_snapshot_json ?? null, undefined), date: row.date, dueDate: row.due_date, servicePeriod: row.service_period ?? undefined, amount: row.amount, status: row.status, dunningLevel: row.dunning_level, items: (itemsByInvoice.get(row.id) ?? []).map((item) => billingLineItemSchema.parse({ description: item.description, quantity: item.quantity, price: item.price, total: item.total, articleId: item.article_id ?? undefined, category: item.category ?? undefined, taxRate: item.tax_rate ?? undefined, ...parseJson(item.line_meta_json ?? null, {}) })), payments: (paymentsByInvoice.get(row.id) ?? []).map((payment) => ({ id: payment.id, date: payment.date, amount: payment.amount, method: payment.method })), history: [], createdAt: row.created_at, updatedAt: row.updated_at },
+  return rows.map((row) => { const date = legacyDay(row.date, legacyDay(row.created_at, today())); return {
+    invoice: assertReadable(invoiceSchema, { kind: 'invoice', id: row.id, tenantId, clientId: clientId(row.client_id), clientNumber: row.client_number ?? undefined, projectId: row.project_id ?? undefined, number: row.number, documentKind: row.document_kind ?? 'invoice', sourceDocumentId: row.source_document_id ?? undefined, rootDocumentId: row.root_document_id ?? (row.document_kind === 'order_confirmation' || row.document_kind === 'delivery_note' ? undefined : row.id), revisionOfId: row.revision_of_id ?? undefined, revisionNumber: row.revision_number ?? 0, client: legacyText(row.client, 'Unbekannt'), clientEmail: row.client_email, clientAddress: row.client_address ?? undefined, billingAddress: parseJson(row.billing_address_json, undefined), shippingAddress: parseJson(row.shipping_address_json, undefined), taxMode: row.tax_mode ?? DEFAULT_TAX_MODE, taxMeta: parseJson(row.tax_meta_json ?? null, undefined), taxSnapshot: parseJson(row.tax_snapshot_json ?? null, undefined), date, dueDate: legacyDay(row.due_date, addDays(date, termsDays)), servicePeriod: row.service_period ?? undefined, amount: row.amount, status: row.status, dunningLevel: row.dunning_level, items: (itemsByInvoice.get(row.id) ?? []).map((item) => billingLineItemSchema.parse({ description: item.description, quantity: item.quantity, price: item.price, total: item.total, articleId: item.article_id ?? undefined, category: item.category ?? undefined, taxRate: item.tax_rate ?? undefined, ...parseJson(item.line_meta_json ?? null, {}) })), payments: (paymentsByInvoice.get(row.id) ?? []).map((payment) => ({ id: payment.id, date: legacyDay(payment.date, date), amount: payment.amount, method: legacyText(payment.method, 'Unbekannt') })), history: [], createdAt: row.created_at || undefined, updatedAt: row.updated_at || undefined } as Invoice, `Rechnung ${row.number || row.id}`),
     accountingStatus: row.accounting_status ?? 'unposted', accountingSnapshotJson: row.accounting_snapshot_json ?? null, accountingJournalEntryId: row.accounting_journal_entry_id ?? null, accountingPostedAt: row.accounting_posted_at ?? null,
-  }));
+  }; });
 };
 
 const outgoingInvoiceColumns = ['id', 'tenant_id', 'client_id', 'client_number', 'project_id', 'number', 'document_kind', 'source_document_id', 'root_document_id', 'revision_of_id', 'revision_number', 'client', 'client_email', 'client_address', 'billing_address_json', 'shipping_address_json', 'date', 'due_date', 'service_period', 'amount', 'status', 'dunning_level', 'items_json', 'payments_json', 'history_json', 'tax_mode', 'tax_meta_json', 'tax_snapshot_json', 'accounting_status', 'accounting_snapshot_json', 'accounting_journal_entry_id', 'accounting_posted_at', 'created_at', 'updated_at'];
@@ -576,18 +603,19 @@ const importIncomingInvoices = async (client: Parameters<typeof importRawTenantR
   return { count, insertedIds };
 };
 
-const loadOffers = (db: SqliteDatabaseType, tenantId: string): Offer[] => {
+const loadOffers = (db: SqliteDatabaseType, tenantId: string, clientId: ClientLink): Offer[] => {
   if (!tableExists(db, 'offers')) return [];
+  const termsDays = paymentTermsDays(db);
   const rows = db.prepare('SELECT * FROM offers ORDER BY date DESC, created_at DESC').all() as SqliteOfferRow[];
   const itemRows = tableExists(db, 'offer_items') ? (db.prepare('SELECT * FROM offer_items ORDER BY offer_id, position ASC').all() as SqliteOfferItemRow[]) : [];
   const itemsByOffer = new Map<string, SqliteOfferItemRow[]>();
   for (const row of itemRows) { const list = itemsByOffer.get(row.offer_id) ?? []; list.push(row); itemsByOffer.set(row.offer_id, list); }
-  return rows.map((row) => ({ kind: 'offer', id: row.id, tenantId, clientId: row.client_id ?? undefined, clientNumber: row.client_number ?? undefined, projectId: row.project_id ?? undefined, number: row.number, client: row.client, clientEmail: row.client_email, clientAddress: row.client_address ?? undefined, billingAddress: parseJson(row.billing_address_json, undefined), shippingAddress: parseJson(row.shipping_address_json, undefined), taxMode: row.tax_mode ?? DEFAULT_TAX_MODE, taxMeta: parseJson(row.tax_meta_json ?? null, undefined), taxSnapshot: parseJson(row.tax_snapshot_json ?? null, undefined), date: row.date, validUntil: row.valid_until, amount: row.amount, status: row.status, share: row.share_token || row.share_published_at || row.decision || row.decision_text_version || row.accepted_at || row.accepted_by || row.accepted_email || row.accepted_user_agent ? { token: row.share_token ?? undefined, publishedAt: row.share_published_at ?? undefined, decision: row.decision as NonNullable<Offer['share']>['decision'] | undefined, decisionTextVersion: row.decision_text_version ?? undefined, acceptedAt: row.accepted_at ?? undefined, acceptedBy: row.accepted_by ?? undefined, acceptedEmail: row.accepted_email ?? undefined, acceptedUserAgent: row.accepted_user_agent ?? undefined } : undefined, items: (itemsByOffer.get(row.id) ?? []).map((item) => billingLineItemSchema.parse({ description: item.description, quantity: item.quantity, price: item.price, total: item.total, articleId: item.article_id ?? undefined, category: item.category ?? undefined, taxRate: item.tax_rate ?? undefined, ...parseJson(item.line_meta_json ?? null, {}) })), history: [], createdAt: row.created_at, updatedAt: row.updated_at }));
+  return rows.map((row) => { const date = legacyDay(row.date, legacyDay(row.created_at, today())); return assertReadable(offerSchema, { kind: 'offer', id: row.id, tenantId, clientId: clientId(row.client_id), clientNumber: row.client_number ?? undefined, projectId: row.project_id ?? undefined, number: row.number, client: legacyText(row.client, 'Unbekannt'), clientEmail: row.client_email, clientAddress: row.client_address ?? undefined, billingAddress: parseJson(row.billing_address_json, undefined), shippingAddress: parseJson(row.shipping_address_json, undefined), taxMode: row.tax_mode ?? DEFAULT_TAX_MODE, taxMeta: parseJson(row.tax_meta_json ?? null, undefined), taxSnapshot: parseJson(row.tax_snapshot_json ?? null, undefined), date, validUntil: legacyDay(row.valid_until, addDays(date, termsDays)), amount: row.amount, status: row.status, share: row.share_token || row.share_published_at || row.decision || row.decision_text_version || row.accepted_at || row.accepted_by || row.accepted_email || row.accepted_user_agent ? { token: row.share_token ?? undefined, publishedAt: row.share_published_at ?? undefined, decision: row.decision as NonNullable<Offer['share']>['decision'] | undefined, decisionTextVersion: row.decision_text_version ?? undefined, acceptedAt: row.accepted_at ?? undefined, acceptedBy: row.accepted_by ?? undefined, acceptedEmail: row.accepted_email ?? undefined, acceptedUserAgent: row.accepted_user_agent ?? undefined } : undefined, items: (itemsByOffer.get(row.id) ?? []).map((item) => billingLineItemSchema.parse({ description: item.description, quantity: item.quantity, price: item.price, total: item.total, articleId: item.article_id ?? undefined, category: item.category ?? undefined, taxRate: item.tax_rate ?? undefined, ...parseJson(item.line_meta_json ?? null, {}) })), history: [], createdAt: row.created_at || undefined, updatedAt: row.updated_at || undefined } as Offer, `Angebot ${row.number || row.id}`); });
 };
 
 const loadRecurringProfiles = (db: SqliteDatabaseType, tenantId: string): RecurringProfile[] => {
   if (!tableExists(db, 'recurring_profiles')) return [];
-  return (db.prepare('SELECT * FROM recurring_profiles ORDER BY next_run ASC, id ASC').all() as SqliteRecurringRow[]).map((row) => ({ id: row.id, tenantId, clientId: row.client_id, active: Boolean(row.active), name: row.name, interval: row.interval, nextRun: row.next_run, lastRun: row.last_run ?? undefined, endDate: row.end_date ?? undefined, amount: row.amount, taxMode: row.tax_mode ?? DEFAULT_TAX_MODE, taxMeta: parseJson(row.tax_meta_json ?? null, undefined), items: parseJson(row.items_json, []) }));
+  return (db.prepare('SELECT * FROM recurring_profiles ORDER BY next_run ASC, id ASC').all() as SqliteRecurringRow[]).map((row) => assertReadable(recurringProfileSchema, { id: row.id, tenantId, clientId: row.client_id, active: Boolean(row.active) && legacyDay(row.next_run, '') !== '', name: legacyText(row.name, 'Abo'), interval: row.interval, nextRun: legacyDay(row.next_run, today()), lastRun: legacyOptionalDay(row.last_run), endDate: legacyOptionalDay(row.end_date), amount: row.amount, taxMode: row.tax_mode ?? DEFAULT_TAX_MODE, taxMeta: parseJson(row.tax_meta_json ?? null, undefined), items: parseJson(row.items_json, []) } as RecurringProfile, `Abo ${row.name || row.id}`));
 };
 
 const loadEmailLog = (db: SqliteDatabaseType): SqliteEmailLogRow[] => tableExists(db, 'email_log') ? (db.prepare('SELECT * FROM email_log ORDER BY created_at ASC').all() as SqliteEmailLogRow[]) : [];
@@ -766,7 +794,8 @@ const loadEurReportSnapshots = (db: SqliteDatabaseType, tenantId: string, auditR
       catalog_id: catalogId,
       catalog_version: catalogVersion,
       catalog_source_hash: catalogSourceHash,
-      reason: snapshotAudit?.reason?.trim() || 'Desktop EÜR snapshot import',
+      // No text ending in the lowercase word "import": electron-vite takes it for an import statement and breaks the build.
+      reason: snapshotAudit?.reason?.trim() || 'EÜR-Snapshot aus der Desktop-App übernommen',
       actor_id: snapshotAudit?.actor?.trim() || 'desktop-import',
       created_at: row.created_at,
     };
@@ -809,7 +838,31 @@ const loadAccountingSourceRuns = (db: SqliteDatabaseType, tenantId: string, audi
 };
 const loadDatevExports = (db: SqliteDatabaseType, tenantId: string): ServerDatevExportRecord[] => tableExists(db, 'datev_exports') ? (db.prepare('SELECT * FROM datev_exports ORDER BY created_at ASC, id ASC').all() as SqliteDatevExportRow[]).map((row) => ({ id: row.id, tenantId, filePath: row.file_path, recordCount: row.record_count, fromDate: row.from_date ?? undefined, toDate: row.to_date ?? undefined, createdAt: row.created_at, metaJson: row.meta_json })) : [];
 const loadTaxCases = (db: SqliteDatabaseType): ServerTaxCaseRecord[] => tableExists(db, 'tax_cases') ? (db.prepare('SELECT * FROM tax_cases ORDER BY key ASC').all() as SqliteTaxCaseRow[]).map((row) => ({ key: row.key, label: row.label, mechanism: row.mechanism, defaultRate: row.default_rate, requiresCounterpartyVatId: Boolean(row.requires_counterparty_vat_id), requiresCountry: Boolean(row.requires_country), requiresEvidence: Boolean(row.requires_evidence), active: Boolean(row.active), updatedAt: row.updated_at })) : [];
-const loadTaxCaseAccountMappings = (db: SqliteDatabaseType) => tableExists(db, 'tax_case_account_mappings') ? (db.prepare('SELECT * FROM tax_case_account_mappings ORDER BY chart ASC, tax_case_key ASC, role ASC').all() as SqliteTaxCaseAccountMappingRow[]).map((row) => ({ id: row.id, chart: row.chart, taxCaseKey: row.tax_case_key, role: row.role, accountNumber: row.account_number, datevBuKey: row.datev_bu_key ?? undefined, validFrom: row.valid_from ?? undefined, validTo: row.valid_to ?? undefined, updatedAt: row.updated_at })) : [];
+/**
+ * Tax accounts v0.4.0 seeded for every user: case → [USt account, Vorsteuer account, BU key]. They are no choice of
+ * the user and would override the accounts of today (§ 13b sat on the accounts of the innergemeinschaftlicher
+ * Erwerb), so only mappings that differ from this seed are imported.
+ */
+const V040_TAX_MAPPING_SEED: Record<string, Record<string, readonly [string, string | null, string]>> = {
+  SKR03: {
+    DE_STD_19: ['1776', '1576', '1'], DE_STD_7: ['1771', '1571', '2'], EU_B2C_OSS: ['1776', '1576', '1'],
+    DE_RC_13B_DOMESTIC: ['1774', '1574', '94'], EU_B2B_SERVICE_RC: ['1774', '1574', '94'], EU_IGE_GOODS_RC: ['1774', '1574', '89'], NON_EU_SERVICE_RC: ['1774', '1574', '95'],
+    DE_ZERO_EXEMPT: ['8400', null, '0'], DE_KU19: ['8400', null, '0'], DE_MARGIN_25A: ['8400', null, '0'], DE_BAUABZUG_48: ['8400', null, '0'],
+    DE_TRIANGULAR_25B: ['8125', null, '42'], EU_IGL_GOODS_0: ['8125', null, '41'], NON_EU_EXPORT_0: ['8120', null, '43'],
+  },
+  SKR04: {
+    DE_STD_19: ['3806', '1406', '1'], DE_STD_7: ['3801', '1401', '2'], EU_B2C_OSS: ['3806', '1406', '1'],
+    DE_RC_13B_DOMESTIC: ['3804', '1404', '94'], EU_B2B_SERVICE_RC: ['3804', '1404', '94'], EU_IGE_GOODS_RC: ['3804', '1404', '89'], NON_EU_SERVICE_RC: ['3804', '1404', '95'],
+    DE_ZERO_EXEMPT: ['4400', null, '0'], DE_KU19: ['4400', null, '0'], DE_MARGIN_25A: ['4400', null, '0'], DE_BAUABZUG_48: ['4400', null, '0'],
+    DE_TRIANGULAR_25B: ['4125', null, '42'], EU_IGL_GOODS_0: ['4125', null, '41'], NON_EU_EXPORT_0: ['4120', null, '43'],
+  },
+};
+const isSeededTaxMapping = (row: SqliteTaxCaseAccountMappingRow): boolean => {
+  const seed = V040_TAX_MAPPING_SEED[row.chart]?.[row.tax_case_key];
+  return Boolean(seed) && !row.valid_from && !row.valid_to && row.datev_bu_key === seed![2]
+    && row.account_number === (row.role === 'input_tax' ? seed![1] : seed![0]);
+};
+const loadTaxCaseAccountMappings = (db: SqliteDatabaseType) => tableExists(db, 'tax_case_account_mappings') ? (db.prepare('SELECT * FROM tax_case_account_mappings ORDER BY chart ASC, tax_case_key ASC, role ASC').all() as SqliteTaxCaseAccountMappingRow[]).filter((row) => !isSeededTaxMapping(row)).map((row) => ({ id: row.id, chart: row.chart, taxCaseKey: row.tax_case_key, role: row.role, accountNumber: row.account_number, datevBuKey: row.datev_bu_key ?? undefined, validFrom: row.valid_from ?? undefined, validTo: row.valid_to ?? undefined, updatedAt: row.updated_at })) : [];
 const loadVatEvidence = (db: SqliteDatabaseType, tenantId: string): ServerVatEvidenceRecord[] => tableExists(db, 'vat_evidence') ? (db.prepare('SELECT * FROM vat_evidence ORDER BY captured_at ASC, id ASC').all() as SqliteVatEvidenceRow[]).map((row) => ({ id: row.id, tenantId, draftId: row.draft_id ?? undefined, entryId: row.entry_id ?? undefined, lineId: row.line_id ?? undefined, taxCaseKey: row.tax_case_key, evidenceType: row.evidence_type ?? undefined, evidenceReference: row.evidence_reference ?? undefined, countryCode: row.country_code ?? undefined, counterpartyVatId: row.counterparty_vat_id ?? undefined, capturedAt: row.captured_at })) : [];
 const loadJournalPostingPairs = (db: SqliteDatabaseType, tenantId: string): ServerJournalPostingPairRecord[] => tableExists(db, 'journal_posting_pairs') ? (db.prepare('SELECT * FROM journal_posting_pairs ORDER BY created_at ASC, id ASC').all() as SqliteJournalPostingPairRow[]).map((row) => ({ id: row.id, tenantId, entryId: row.entry_id, debitLineId: row.debit_line_id, creditLineId: row.credit_line_id, amount: row.amount, taxCaseKey: row.tax_case_key ?? undefined, datevBuKey: row.datev_bu_key ?? undefined, createdAt: row.created_at })) : [];
 const loadTransactions = (db: SqliteDatabaseType, tenantId: string): ServerImportedTransactionRecord[] => tableExists(db, 'transactions') ? (db.prepare('SELECT * FROM transactions ORDER BY date DESC, id ASC').all() as SqliteImportedTransactionRow[]).map((row) => ({ id: row.id, tenantId, accountId: row.account_id, date: row.date, amount: row.amount, type: row.type, counterparty: row.counterparty, purpose: row.purpose, linkedInvoiceId: row.linked_invoice_id ?? undefined, status: row.status, dedupHash: row.dedup_hash ?? undefined, importBatchId: row.import_batch_id ?? undefined, deletedAt: row.deleted_at ?? undefined })) : [];
@@ -889,17 +942,6 @@ const validateCanonicalGlobalCatalog = async (
       throw new Error(`IMPORT_GLOBAL_TAX_CANONICAL_MISMATCH:${row.key}`);
     }
   }
-  const sourceLedgerAccounts = loadLedgerAccounts(sqliteDb);
-  if (sourceLedgerAccounts.length > 0) {
-    for (const source of sourceLedgerAccounts) {
-      const key = `${source.chart}:${source.account_number}`;
-      const canonical = canonicalLedgerByKey.get(key);
-      if (!canonical || canonical.name !== source.name) {
-        throw new Error(`IMPORT_GLOBAL_LEDGER_CATALOG_MISMATCH:${key}`);
-      }
-    }
-  }
-
   const sourceTaxCases = loadTaxCases(sqliteDb);
   if (sourceTaxCases.length > 0) {
     for (const source of sourceTaxCases) {
@@ -916,6 +958,55 @@ const validateCanonicalGlobalCatalog = async (
       }
     }
   }
+};
+
+type Chart = 'SKR03' | 'SKR04';
+
+/**
+ * The chart the source booked on. v0.4.0 had no setting for it: bank, tax and depreciation accounts came from the chart
+ * with more accounts in the shipped file, which is SKR04. Taking it for SKR03 would give every booking another meaning.
+ */
+const sourceChart = (db: SqliteDatabaseType): Chart => {
+  const policy = tableExists(db, 'accounting_policies') ? db.prepare('SELECT active_chart FROM accounting_policies LIMIT 1').get() as { active_chart?: string } | undefined : undefined;
+  if (policy?.active_chart === 'SKR03' || policy?.active_chart === 'SKR04') return policy.active_chart;
+  const counts = loadLedgerAccounts(db).reduce((sum, row) => { sum[row.chart as Chart] += 1; return sum; }, { SKR03: 0, SKR04: 0 });
+  return counts.SKR03 >= counts.SKR04 ? 'SKR03' : 'SKR04';
+};
+
+/** Account numbers the source books on or points to. */
+const usedAccountNumbers = (db: SqliteDatabaseType): Set<string> => {
+  const columns = [
+    ['journal_lines', 'account_number'], ['booking_draft_lines', 'account_number'], ['accounts', 'default_skr_account_number'],
+    ['assets', 'asset_account_number'], ['account_suggestion_rules', 'target_account_number'],
+    ['accounting_account_mappings', 'account_number'], ['incoming_invoice_lines', 'account_number'],
+  ] as const;
+  return new Set(columns
+    .filter(([table, column]) => tableExists(db, table) && tableColumns(db, table).has(column))
+    .flatMap(([table, column]) => (db.prepare(`SELECT DISTINCT ${column} AS number FROM ${table} WHERE ${column} IS NOT NULL`).all() as Array<{ number: string }>).map((row) => String(row.number))));
+};
+
+/**
+ * The chart itself is not imported: the catalogue of this version (DATEV 2025) is the authority, also for names, which
+ * v0.4.0 took from a PDF extraction. Accounts it does not have become own accounts of the tenant, so nothing booked on
+ * them loses its name: those the user added, and shipped ones in use. The v0.4.0 account picker offered SKR03 whatever
+ * the active chart was, so a used number can come from the other chart.
+ */
+const importOwnLedgerAccounts = async (client: ImportQueryable, sqliteDb: SqliteDatabaseType, tenantId: string, activeChart: Chart): Promise<number> => {
+  const catalogue = new Set(CANONICAL_LEDGER_ACCOUNTS.map((row) => `${row.chart}:${row.accountNumber}`));
+  const source = loadLedgerAccounts(sqliteDb);
+  const names = new Map(source.map((row) => [`${row.chart}:${row.account_number}`, row.name]));
+  const otherChart: Chart = activeChart === 'SKR03' ? 'SKR04' : 'SKR03';
+  const own = new Map<string, { chart: Chart; accountNumber: string; name: string }>();
+  const add = (chart: Chart, accountNumber: string, name: string | undefined) => {
+    if (name && !catalogue.has(`${chart}:${accountNumber}`)) own.set(`${chart}:${accountNumber}`, { chart, accountNumber, name });
+  };
+  for (const row of source) if (!/skr-kontenrahmen\.sqlite$/.test(row.source ?? '')) add(row.chart as Chart, row.account_number, row.name);
+  for (const number of usedAccountNumbers(sqliteDb)) add(activeChart, number, names.get(`${activeChart}:${number}`) ?? names.get(`${otherChart}:${number}`));
+  const stamp = new Date().toISOString();
+  for (const account of own.values()) {
+    await requireImportDrizzle(client).insert(schema.tenantLedgerAccounts).values({ tenantId, ...account, active: true, createdAt: stamp, updatedAt: stamp });
+  }
+  return own.size;
 };
 
 const emptyCounts = (): DesktopSqliteImportCounts => ({
@@ -974,8 +1065,7 @@ const emptyCounts = (): DesktopSqliteImportCounts => ({
 
 export const importDesktopSqliteToServerDatabase = async (options: DesktopSqliteImportOptions): Promise<DesktopSqliteImportResult> => {
   const target = requireImportTarget(options);
-  const Database = await loadSqliteModule();
-  const sqliteDb = new Database(options.sqlitePath, { readonly: true, fileMustExist: true });
+  const sqliteDb = await openSqliteSource(options.sqlitePath);
   try {
     if (isServerDatabase(target)) await target.migrate();
     else await runPostgresMigrations(target);
@@ -1027,7 +1117,10 @@ export const importDesktopSqliteToServerDatabase = async (options: DesktopSqlite
         if (Number(auditCount[0]?.count ?? 0) > 0) throw new Error(`Target tenant ${tenantId} already contains audit log rows`);
         await assertNoCrossTenantIdentityCollisions(client, sqliteDb, tenantId);
         await validateCanonicalGlobalCatalog(client, sqliteDb);
-        const settingsJson = loadSettingsJson(sqliteDb);
+        const chart = sourceChart(sqliteDb);
+        counts.ledgerAccounts += await importOwnLedgerAccounts(client, sqliteDb, tenantId, chart);
+        const storedSettingsJson = loadSettingsJson(sqliteDb);
+        const settingsJson = storedSettingsJson && withLegacyReportingProfile(storedSettingsJson, options.product, chart);
         if (settingsJson) await saveServerSettings(repositoryClient, { tenantId, settingsJson, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
         for (const reservation of loadNumberReservations(sqliteDb, tenantId)) { await saveServerNumberReservation(repositoryClient, reservation); counts.numberReservations += 1; }
         for (const article of loadArticles(sqliteDb, tenantId)) { await saveServerArticle(repositoryClient, article); counts.articles += 1; }
@@ -1037,11 +1130,16 @@ export const importDesktopSqliteToServerDatabase = async (options: DesktopSqlite
         if (activeTemplates) { await saveServerActiveTemplates(repositoryClient, activeTemplates); counts.activeTemplates += 1; }
         await convertLegacyServerTemplates(repositoryClient, tenantId);
         for (const clientRecord of loadClients(sqliteDb, tenantId)) { await transactionDependencies.clientRepo.save(scope, clientRecord); counts.clients += 1; }
-        counts.invoices += await importOutgoingInvoices(rawClient, loadInvoices(sqliteDb, tenantId), tenantId);
-        for (const offer of loadOffers(sqliteDb, tenantId)) { await transactionDependencies.offerRepo.save(scope, offer); counts.offers += 1; }
+        const clientLink = await loadClientLink(client, sqliteDb);
+        counts.invoices += await importOutgoingInvoices(rawClient, loadInvoices(sqliteDb, tenantId, clientLink), tenantId);
+        for (const offer of loadOffers(sqliteDb, tenantId, clientLink)) { await transactionDependencies.offerRepo.save(scope, offer); counts.offers += 1; }
         for (const profile of loadRecurringProfiles(sqliteDb, tenantId)) { await transactionDependencies.recurringProfileRepo.save(scope, profile); counts.recurringProfiles += 1; }
         for (const mapping of loadTaxCaseAccountMappings(sqliteDb)) { await saveServerTaxCaseAccountMappingForTenant(repositoryClient, mapping, tenantId); counts.taxCaseAccountMappings += 1; }
         if (tableExists(sqliteDb, 'accounting_policies')) counts.accountingPolicies += await importRawTenantRows(rawClient, 'accounting_policies', sqliteDb.prepare('SELECT * FROM accounting_policies').all() as Array<Record<string, unknown>>, tenantId, ['tenant_id', 'active_chart', 'vat_method', 'period_policy', 'updated_at']);
+        else if (options.product === 'pro') {
+          const vatMethod = settingsJson ? (JSON.parse(settingsJson) as { businessReportingProfile: { vatMethod: 'soll' | 'ist' } }).businessReportingProfile.vatMethod : 'soll';
+          await requireImportDrizzle(client).insert(schema.accountingPolicies).values({ tenantId, activeChart: chart, vatMethod, periodPolicy: 'calendar_month', updatedAt: new Date().toISOString() });
+        }
         if (tableExists(sqliteDb, 'accounting_account_mappings')) counts.accountingAccountMappings += await importRawTenantRows(rawClient, 'accounting_account_mappings', sqliteDb.prepare('SELECT * FROM accounting_account_mappings').all() as Array<Record<string, unknown>>, tenantId, ['id', 'tenant_id', 'chart', 'role', 'account_number', 'updated_at']);
         if (tableExists(sqliteDb, 'vendors')) counts.vendors += await importRawTenantRows(rawClient, 'vendors', sqliteDb.prepare('SELECT * FROM vendors').all() as Array<Record<string, unknown>>, tenantId, ['id', 'tenant_id', 'vendor_number', 'name', 'email', 'address', 'vat_id', 'iban', 'default_expense_account', 'created_at', 'updated_at']);
         const incomingInvoiceRows = tableExists(sqliteDb, 'incoming_invoices') ? sqliteDb.prepare('SELECT * FROM incoming_invoices').all() as Array<Record<string, unknown>> : [];

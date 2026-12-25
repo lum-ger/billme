@@ -1,3 +1,4 @@
+import { spreadsheetSafeText } from '@billme/accounting-shared';
 import type {
   BalanceSheetPreview,
   GuvLine,
@@ -155,16 +156,9 @@ export const normalizeReportSnapshot = (
   };
 };
 
-const looksLikeFormattedAmount = (text: string): boolean =>
-  /^-?(?:\d{1,3}(?:\.\d{3})*|\d+)(?:,\d{2})$/.test(text.trim());
-
 const csvCell = (value: ReportExportCell): string => {
   const rawText = value === null || value === undefined ? '' : String(value);
-  const formulaPrefix = rawText.match(/^(\s*)([=+@-])/);
-  const text = typeof value === 'string' && formulaPrefix
-    && !(rawText.trim().startsWith('-') && looksLikeFormattedAmount(rawText))
-    ? `${formulaPrefix[1]}'${rawText.slice(formulaPrefix[1].length)}`
-    : rawText;
+  const text = typeof value === 'string' ? spreadsheetSafeText(rawText) : rawText;
   return /[;"\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 };
 

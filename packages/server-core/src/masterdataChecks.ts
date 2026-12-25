@@ -1,3 +1,5 @@
+import { ibanError } from './iban.js';
+
 // Format checks for the master data that lands on every invoice (§14 UStG): postcode, USt-IdNr., BIC.
 // Forms show the sentence at the field; the server routes refuse the same values with 400.
 // Each function returns undefined for an empty value: whether a field is required is the caller's rule.
@@ -57,7 +59,7 @@ export const bicError = (value: string): string | undefined => {
 
 type SettingsMasterdata = {
   company: { zip: string };
-  finance: { vatId: string; bic: string };
+  finance: { vatId: string; iban: string; bic: string };
   legal: { countryCode?: string };
 };
 
@@ -71,6 +73,7 @@ export const settingsMasterdataError = (after: SettingsMasterdata, before?: Sett
     // Only a German seat is checked: the company address has no country field of its own.
     [(s) => s.company.zip, (value) => ((after.legal.countryCode ?? 'DE') === 'DE' ? zipError(value, 'DE') : undefined)],
     [(s) => s.finance.vatId, vatIdError],
+    [(s) => s.finance.iban, ibanError],
     [(s) => s.finance.bic, bicError],
   ];
   for (const [pick, check] of checks) {

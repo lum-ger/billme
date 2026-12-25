@@ -54,13 +54,7 @@ export const lateInterest = (input: { open: number; dueDate: string; letterDay: 
   return { ratePercent, days, amount: input.open > 0 && ratePercent > 0 ? round2(input.open * ratePercent / 100 * days / 365) : 0 };
 };
 
-/**
- * What a dunning letter for `level` shows: the invoice amount, what was paid and
- * credited, and the fees. Fees live only in the dunning history, never in the
- * invoice amount. The letter's fee is what was charged up to its level, plus the
- * level's own fee when that level has not run yet (a preview).
- */
-export const buildDunningDocumentContext = (input: {
+export type DunningDocumentInput = {
   invoice: Pick<Invoice, 'number' | 'date' | 'dueDate' | 'amount' | 'payments' | 'dunningLevel' | 'taxMeta'>;
   level?: number;
   levels: DunningLevel[];
@@ -69,7 +63,15 @@ export const buildDunningDocumentContext = (input: {
   /** Basiszinssatz in percent; the user keeps it current (it changes on 1 January and 1 July). */
   baseInterestRatePercent?: number;
   today: Date;
-}): DunningDocumentContext => {
+};
+
+/**
+ * What a dunning letter for `level` shows: the invoice amount, what was paid and
+ * credited, and the fees. Fees live only in the dunning history, never in the
+ * invoice amount. The letter's fee is what was charged up to its level, plus the
+ * level's own fee when that level has not run yet (a preview).
+ */
+export const buildDunningDocumentContext = (input: DunningDocumentInput): DunningDocumentContext => {
   const level = input.level ?? Math.max(1, input.invoice.dunningLevel ?? 0);
   const definition = input.levels.find((candidate) => candidate.id === level);
   const sumFees = (entries: DunningHistoryEntry[]) => entries.reduce((sum, entry) => sum + entry.feeApplied, 0);
@@ -103,5 +105,21 @@ export const buildDunningDocumentContext = (input: {
     intro: text
       ? `Sehr geehrte Damen und Herren,\n\n${text.replaceAll('%N', '{{invoice.number}}').replaceAll('%D', '{{invoice.date}}')}\n\nBitte überweisen Sie den offenen Betrag bis zum {{dunning.payUntil}}.`
       : undefined,
+  };
+};
+
+/**
+ * What the letter of `level` adds to the customer's debt, for the dunning history and the journal. The letter claims
+ * interest from the due date up to its own day, so only the increase over what earlier letters claimed is new.
+ */
+export const dunningLevelCharges = (input: DunningDocumentInput & { level: number }): { fee: number; interest: number; daysOverdue: number } => {
+  const letter = buildDunningDocumentContext({ ...input, history: input.history.filter((entry) => entry.dunningLevel !== input.level) });
+  const definition = input.levels.find((candidate) => candidate.id === input.level);
+  const feesBefore = input.history.reduce((sum, entry) => sum + entry.feeApplied, 0);
+  const interestBefore = input.history.reduce((sum, entry) => sum + (entry.interestApplied ?? 0), 0);
+  return {
+    fee: definition ? round2(dunningLevelFee(definition, input.invoice, feesBefore)) : 0,
+    interest: Math.max(0, round2((letter.interest ?? 0) - interestBefore)),
+    daysOverdue: letter.daysOverdue,
   };
 };

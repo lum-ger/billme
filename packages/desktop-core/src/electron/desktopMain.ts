@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, nativeTheme, type IpcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, type IpcMain } from 'electron';
 import { enableCompileCache } from 'node:module';
 import path from 'path';
 import type { EmbeddedConnectionResult } from '@billme/desktop-contracts/embeddedConnection';
@@ -54,7 +54,27 @@ export const startDesktopMain = <TBackend extends DesktopBackend>(options: Deskt
   // Keeps V8 bytecode of the lazily imported backend chunk (~4 MB) between starts; saves ~60 ms each start.
   enableCompileCache?.();
 
-  let userDataPath: string | null = null;
+  const e2eUserDataDir = process.env.BILLME_E2E_USER_DATA_DIR;
+  if (e2eUserDataDir) {
+    app.setPath('userData', e2eUserDataDir);
+    app.setPath('cache', process.env.BILLME_E2E_CACHE_DIR ?? path.join(e2eUserDataDir, 'cache'));
+  } else if (isDev) {
+    // In some dev environments, the default userData/cache paths may be unwritable.
+    const devBase = path.join(app.getPath('temp'), `${profile.backupPrefix}-dev`);
+    app.setPath('userData', devBase);
+    app.setPath('cache', path.join(devBase, 'cache'));
+  }
+  const userDataPath = app.getPath('userData');
+
+  // PGlite has no lock of its own: a second process on the same data directory destroys the data.
+  // The lock belongs to userData, so it is taken after the path is set and before anything opens it.
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+    return;
+  }
+
+  logger.setLogDir(path.join(userDataPath, 'logs'));
+
   let mainWindow: BrowserWindow | null = null;
   let localBackend: TBackend | null = null;
   let shutdownPromise: Promise<void> | null = null;
@@ -66,6 +86,13 @@ export const startDesktopMain = <TBackend extends DesktopBackend>(options: Deskt
   };
 
   initNotificationPush(() => mainWindow);
+
+  app.on('second-instance', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
 
   const createWindow = async () => {
     const win = new BrowserWindow({
@@ -158,10 +185,7 @@ export const startDesktopMain = <TBackend extends DesktopBackend>(options: Deskt
   });
 
   options.registerNativeIpcHandlers(ipcMain, {
-    getUserDataPath: () => {
-      if (!userDataPath) throw new Error('userDataPath not initialized');
-      return userDataPath;
-    },
+    getUserDataPath: () => userDataPath,
     getBackupPrefix: () => profile.backupPrefix,
     dumpDataDir: () => requireBackend().dumpDataDir(),
     restoreDataDir: (archivePath) => requireBackend().restoreDataDir(archivePath),
@@ -198,18 +222,6 @@ export const startDesktopMain = <TBackend extends DesktopBackend>(options: Deskt
   app.commandLine.appendSwitch('lang', 'de-DE');
 
   app.whenReady().then(async () => {
-    const e2eUserDataDir = process.env.BILLME_E2E_USER_DATA_DIR;
-    if (e2eUserDataDir) {
-      app.setPath('userData', e2eUserDataDir);
-      app.setPath('cache', process.env.BILLME_E2E_CACHE_DIR ?? path.join(e2eUserDataDir, 'cache'));
-    } else if (isDev) {
-      // In some dev environments, the default userData/cache paths may be unwritable.
-      const devBase = path.join(app.getPath('temp'), `${profile.backupPrefix}-dev`);
-      app.setPath('userData', devBase);
-      app.setPath('cache', path.join(devBase, 'cache'));
-    }
-
-    userDataPath = app.getPath('userData');
     // Load the window before booting PGlite: both need the main thread, and PGlite blocks it for
     // hundreds of milliseconds (seconds on first start). This way the shell paints first.
     await createWindow();
@@ -273,6 +285,10 @@ export const startDesktopMain = <TBackend extends DesktopBackend>(options: Deskt
         closeError instanceof Error ? closeError : new Error(String(closeError)),
       );
     }
+    dialog.showErrorBox(
+      `${profile.appName} konnte nicht starten`,
+      [startupError.message, `Datenordner: ${userDataPath}`, `Protokoll: ${logger.filePath}`].join('\n\n'),
+    );
     app.exit(1);
   });
 

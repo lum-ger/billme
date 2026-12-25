@@ -240,10 +240,6 @@ const buildEurCsv = (report: Awaited<ReturnType<typeof getServerEurReport>>): st
     .map((row) => [row.kennziffer ?? '', eurCsvCell(row.label), eurCsvAmount(row.total)].join(';'));
   return `\uFEFF${['Kennziffer;Bezeichnung;Betrag', ...rows].join('\n')}`;
 };
-export const csvEscape = (value: unknown): string => {
-  const text = String(value ?? '');
-  return /[;",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-};
 const journalQuery = z.object({
   from: z.string().optional(),
   to: z.string().optional(),

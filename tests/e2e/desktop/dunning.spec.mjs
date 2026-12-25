@@ -125,3 +125,28 @@ test('"Mahnung erstellen" works in the detail view, stops at the last level, and
   await expect(page.getByRole('dialog', { name: 'Mahnschreiben' }).getByTestId('dunning-letter-preview')).toContainText(number);
   await shot('letter-from-run');
 });
+
+test('"Mahnung erstellen" names the amount it charges: the 40 € Pauschale less earlier fees and the Verzugszinsen', async () => {
+  desktop = await launchDesktopApp();
+  const { page, baseUrl } = desktop;
+  await seedDesktopData(page);
+  const settings = await getDesktopSettings(page);
+  await setDesktopSettings(page, { ...settings, dunning: { ...settings.dunning, baseInterestRatePercent: 1.27, levels: settings.dunning.levels.map((level) => ({ ...level, fee: 5, chargeFlatFee: level.id > 1, chargeInterest: level.id > 1 })) } });
+  const invoice = (await invokeDesktopIpc(page, 'invoices:list', {})).find((candidate) => candidate.id === 'inv-open-1');
+  await invokeDesktopIpc(page, 'invoices:upsert', { reason: 'Geschäftskunde', invoice: { ...invoice, taxMeta: { ...invoice.taxMeta, buyerType: 'business' } } });
+  const row = page.getByRole('row', { name: `Rechnung ${invoice.number} öffnen` });
+  await page.goto(appUrl(baseUrl, '/documents'));
+  await page.reload();
+  await row.click();
+  for (const [level, fee] of [[1, '5,00'], [2, '35,00']]) {
+    await page.getByRole('button', { name: 'Mahnung erstellen' }).click();
+    const confirm = page.getByRole('dialog', { name: 'Mahnung erstellen' });
+    await expect(confirm).toContainText(`Gebühr: ${fee}`);
+    if (level === 2) await expect(confirm).toContainText('Verzugszinsen: ');
+    await confirm.getByRole('button', { name: 'Erstellen' }).click();
+    await expect.poll(async () => (await invokeDesktopIpc(page, 'invoices:list', {})).find((candidate) => candidate.id === 'inv-open-1').dunningLevel).toBe(level);
+  }
+  const { history } = await invokeDesktopIpc(page, 'dunning:getInvoiceStatus', { invoiceId: 'inv-open-1' });
+  expect(history.map((entry) => entry.feeApplied).sort((a, b) => a - b)).toEqual([5, 35]);
+  await expect(page.getByTestId('dunning-fees')).toContainText('40,00');
+});

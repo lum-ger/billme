@@ -79,7 +79,7 @@ const settingsFieldErrors = (settings: AppSettings, stored: AppSettings): FieldE
     if (error && (before === undefined || value !== before)) errors[field] = error;
   };
   check('company.zip', (settings.legal.countryCode ?? 'DE') === 'DE' ? zipError(settings.company.zip, 'DE') : undefined, settings.company.zip, stored.company.zip);
-  check('finance.iban', ibanError(settings.finance.iban));
+  check('finance.iban', ibanError(settings.finance.iban), settings.finance.iban, stored.finance.iban);
   check('finance.bic', bicError(settings.finance.bic), settings.finance.bic, stored.finance.bic);
   check('finance.vatId', vatIdError(settings.finance.vatId), settings.finance.vatId, stored.finance.vatId);
   const prefix = (field: 'invoicePrefix' | 'offerPrefix', label: string) => {
