@@ -264,9 +264,9 @@ export const startDesktopMain = <TBackend extends DesktopBackend>(options: Deskt
         logger.error('Renderer', 'Render process gone', undefined, details);
       });
 
-      win.webContents.on('console-message', (_event, level, message, line, sourceId) => {
+      win.webContents.on('console-message', ({ level, message, lineNumber, sourceId }) => {
         // Keep console.log for renderer messages as they're already formatted
-        console.log(`[renderer:${level}] ${message} (${sourceId}:${line})`);
+        console.log(`[renderer:${level}] ${message} (${sourceId}:${lineNumber})`);
       });
     }
 

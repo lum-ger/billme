@@ -1,5 +1,19 @@
 # HANDOFF
 
+## Stand 25.12.2026: Durchgang für die lokale Desktop-Nutzung
+
+Zweig `claude/billme-pro-install-0k8f3p` im Fork `lum-ger/billme`, Ausgangspunkt `facd7b7`. Umfang: Befunde, die eine lokale Installation unter Linux betreffen. Servermodus-Befunde sind bewusst nicht angefasst.
+
+- **Datenübernahme aus v0.4.0:** `takeOverLegacySqlite` (embedded-server-runtime) importiert beim ersten Start. Testbestand: `packages/integration-tests/fixtures/billme-pro-v0.4.0-data.sql.gz`.
+- **SKR in v0.4.0:** Automatische Buchungen liefen dort auf SKR04, die Kontenauswahl zeigte SKR03. Übernommene Buchungen können deshalb beide Rahmen mischen; die Einrichtung fragt den Rahmen einmal ab.
+- **Fachlich:** 40-€-Pauschale und Verzugszinsen nach § 288 BGB, 10-Tage-Regel in Pro, EÜR ab 2025 ohne feste Obergrenze.
+- **Technisch:** Electron 45.8.2, Overrides für korrigierte indirekte Pakete in der Wurzel-`package.json`, Node.js 22 in der CI.
+- **Offen:**
+  - Lite-Barbelege mit E-Rechnung (`EinvoiceReview.tsx`) rechnen weiter mit 19 % und kennen § 13b/EU nicht.
+  - Anlagen AVEÜR und SZ gibt es für 2027 noch nicht (`EUR_ANNEX_CATALOG_UNAVAILABLE`).
+  - `hono` im Angebotsportal und Zod 3 haben noch gemeldete Schwachstellen; Zod braucht den Wechsel auf Version 4.
+  - Unverändert offen: DATEV gegen echten Import, § 13b-Schlüssel durch Steuerberatung, ELSTER mit ERiC und Zertifikat.
+
 ## Stand 25.10.2026: alles zusammengeführt, Server-Mode-E2E grün
 
 - `refactor/slim-architecture` enthält die Fix-Runde, `feature/booking-followups` und `feature/umbuchungen-regel-engine` (Merges `6a3eb0f`, `75c7e75`). Gepusht nach `private` (billme-private).

@@ -13,7 +13,7 @@ Billme server mode ships as a Docker Compose stack with six services:
 ## Prerequisites
 
 - Docker Engine with the Compose plugin
-- Node.js 20+ and `pnpm` 10+ for local Playwright runs
+- Node.js 22.12+ and `pnpm` 10+ for local Playwright runs
 - Docker daemon access for the current user (`docker info` must succeed)
 - Chromium installed for Playwright browser runs: `pnpm test:e2e:server:install`
 - A copied env file for manual stack runs or custom E2E overrides: `cp .env.server-mode.example .env.server-mode`

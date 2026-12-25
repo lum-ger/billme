@@ -40,10 +40,12 @@ superset of the Lite UI.
 ## Desktop persistence and IPC
 
 Both Electron applications use the shared embedded server runtime with PGlite as their only local
-database; the SQLite repositories are gone. Releases up to v0.4.0 stored data in SQLite, so the
-import path stays until a release with it has shipped. The `billme-pglite-migrate`
-command imports an existing `billme.sqlite` or `billme-pro-v2.sqlite` into a new PGlite directory,
-keeps the source and a consistent backup, verifies import counts, and writes an activation manifest.
+database; the SQLite repositories are gone. Releases up to v0.4.0 stored data in SQLite. Before
+the backend opens, `takeOverLegacySqlite` (embedded server runtime) imports an existing
+`billme.sqlite` or `billme-pro-v2.sqlite` when there is no PGlite directory yet; the
+`billme-pglite-migrate` command runs the same import by hand. Both keep the source and a consistent
+backup, verify import counts, and write an activation manifest. The packaged apps read SQLite through
+Node's built-in `node:sqlite`, so they ship no `better-sqlite3` binary.
 
 Invoices and offers persist document-time fields such as `billingAddressJson`,
 `shippingAddressJson`, `taxMeta`, and `taxSnapshot`. These snapshots preserve what was issued; sent or

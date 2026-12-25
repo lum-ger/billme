@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Die Desktop-Apps übernehmen die SQLite-Daten aus v0.4.0 beim ersten Start selbst. Die alte Datei wird nur gelesen, eine Kopie landet unter `backups/`, und ein gescheiterter Import startet die App nicht leer, sondern zeigt den Fehler. Danach öffnet sich einmal die Einrichtung zum Bestätigen von Rechtsform und Kontenrahmen.
+- Ein zweiter Start holt das offene Fenster nach vorn, statt dieselbe Datenbank ein zweites Mal zu öffnen. Startfehler erscheinen als Dialog mit Pfad zum Protokoll, und die Protokolle liegen im Datenverzeichnis der App.
+- Mahnungen fordern die Pauschale von 40 € und Verzugszinsen nur dort, wo § 288 BGB sie erlaubt.
+- Pro: Die 10-Tage-Regel (§ 11 EStG) gilt jetzt auch hier. Bankumsätze lassen sich unter „Buchen“ als regelmäßig wiederkehrend markieren. Die EÜR lässt sich für jedes Jahr ab 2025 öffnen; ein Jahr ohne eigenes Formular rechnet vorläufig auf dem neuesten.
+- Buchungsregeln lehnen Suchmuster ab, die die App blockieren könnten, und CSV-Exporte lassen Tabellenprogramme keine Formeln aus Kunden- oder Banktexten ausführen. Audit-CSV und Steuerprüfungsexport bleiben unverändert, weil ihre Prüfsummen am Wortlaut hängen.
+- Electron 45 ersetzt das nicht mehr gepflegte Electron 37; Fastify, Nodemailer, PapaParse, Drizzle und weitere Pakete sind auf korrigierte Versionen gehoben. Entwicklung und CI brauchen Node.js 22.12 oder neuer.
+
 - Teilbelege und Gutschriften mit mehreren USt-Sätzen behalten den angeforderten Bruttobetrag centgenau; anteilige Mengen passen zum Positionsbetrag. Nicht darstellbare Beträge werden vor dem Speichern abgelehnt, statt eine abweichende Forderung zu buchen.
 - Gedruckte Belege zeigen anteilige Mengen mit bis zu sechs Nachkommastellen, auch beim erneuten Ausdruck bestehender Belege, damit Menge, unveränderter Einzelpreis und Positionsbetrag nachvollziehbar bleiben; Server-E2E archiviert die tatsächlich erzeugte Gutschrift als PDF und Bild.
 

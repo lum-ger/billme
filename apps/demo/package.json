@@ -17,7 +17,7 @@
     "@billme/desktop-services": "workspace:*",
     "@billme/ui": "workspace:*",
     "@tanstack/react-query": "^5.90.19",
-    "@tanstack/react-router": "^1.153.1",
+    "@tanstack/react-router": "^1.172.1",
     "lucide-react": "^0.562.0",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",

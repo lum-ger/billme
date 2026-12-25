@@ -269,10 +269,15 @@ billme logout
 
 ### Migration bestehender Desktop-Daten nach PGlite
 
-Neue Desktop-Installationen verwenden PGlite als einzige lokale Datenbank. Beenden Sie die Desktop-App
-und führen Sie für eine vorhandene Lite- oder Pro-SQLite-Datenbank einmal das eigenständige
-Migrationsprogramm aus. Die Quelle bleibt unverändert; ein konsistentes Backup wird erstellt und ein
-bereits vorhandenes Ziel wird nicht überschrieben.
+Bis v0.4.0 lagen die Desktop-Daten in SQLite, spätere Versionen verwenden PGlite als einzige lokale
+Datenbank. Die Desktop-App übernimmt eine vorhandene `billme.sqlite` oder `billme-pro-v2.sqlite` beim
+ersten Start selbst: Sie liest die alte Datei nur, legt eine Kopie unter `backups/` ab und erzeugt das neue
+Datenverzeichnis erst nach vollständigem, geprüftem Import. Scheitert der Import, meldet die App das und
+startet nicht leer. Der erste Start dauert deshalb länger. Danach öffnet sich einmal die Einrichtung, damit
+Sie Rechtsform und Kontenrahmen bestätigen, denn v0.4.0 kannte keine Einstellung für den Kontenrahmen.
+
+Denselben Import können Sie auch von Hand ausführen: App beenden und das eigenständige Programm starten.
+Die Quelle bleibt unverändert, ein Backup wird erstellt und ein vorhandenes Ziel nicht überschrieben.
 
 Lite:
 
@@ -414,7 +419,7 @@ stehen alle Vorlagen-Presets und Belegarten zum Vergleich bereit.
 
 ### Voraussetzungen
 
-- Node.js 20+
+- Node.js 22.12+ (die Installation von Electron 45 verlangt diese Version)
 - pnpm 10+
 
 ```bash

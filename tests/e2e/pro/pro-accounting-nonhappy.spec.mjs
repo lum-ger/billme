@@ -324,7 +324,7 @@ test('EU reverse-charge without evidence is blocked and UI makes no success clai
     await page.screenshot({ path: test.info().outputPath('01-reverse-charge-blocked.png'), fullPage: true });
 });
 
-test('missing report mapping blocks the report and unsupported 2027 EÜR fails closed', async () => {
+test('missing report mapping blocks the report, a year without a form is provisional and one before 2025 fails closed', async () => {
   const { page, baseUrl } = desktop;
     const source = await importPendingTransaction(page, 'unmapped-report');
     const saved = await approveProDraft(page, balancedDraft(source, {
@@ -344,7 +344,8 @@ test('missing report mapping blocks the report and unsupported 2027 EÜR fails c
     const health = await invokeDesktopIpc(page, 'pro:getReportMappingHealth', { chart: postingAccounts.chart, statement: 'management-guv', asOfDate: '2026-12-31' });
     expect(health.unmapped.map((row) => row.accountNumber)).toContain(postingAccounts.expense);
     expect(health.unmapped.map((row) => row.accountNumber)).not.toContain(postingAccounts.bank);
-    await expectIpcError(invokeDesktopIpc(page, 'eur:getReport', { taxYear: 2027 }), /EUR_CATALOG_UNAVAILABLE|Unsupported EÜR year|unavailable|2027/);
+    expect((await invokeDesktopIpc(page, 'eur:getReport', { taxYear: 2027 })).catalog.provisional).toBe(true);
+    await expectIpcError(invokeDesktopIpc(page, 'eur:getReport', { taxYear: 2024 }), /EUR_CATALOG_UNAVAILABLE|Unsupported EÜR year|greater than or equal to 2025/);
 
     await page.goto(appUrl(baseUrl, '/accounting?view=reports'));
     await page.getByRole('group', { name: 'Bericht' }).getByRole('button', { name: 'Management-GuV', exact: true }).click();

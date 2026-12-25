@@ -19,7 +19,7 @@
     "@electric-sql/pglite": "0.5.5",
     "pg": "^8.16.3",
     "zod": "^3.25.76",
-    "drizzle-orm": "^0.44.4"
+    "drizzle-orm": "^0.45.4"
   },
   "peerDependencies": {
     "better-sqlite3": "^12.4.1"

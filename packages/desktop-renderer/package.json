@@ -21,7 +21,6 @@
     "./ui/components/*": "./src/ui/components/*.tsx"
   },
   "dependencies": {
-    "zustand": "^5.0.10",
     "@billme/accounting-shared": "workspace:*",
     "@billme/desktop-contracts": "workspace:*",
     "@billme/desktop-contracts-pro": "workspace:*",
@@ -32,11 +31,12 @@
     "@billme/server-core": "workspace:*",
     "@billme/ui": "workspace:*",
     "@tanstack/react-query": "^5.90.19",
-    "@tanstack/react-router": "^1.149.0",
+    "@tanstack/react-router": "^1.172.1",
     "lucide-react": "^0.562.0",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
-    "uuid": "^13.0.0"
+    "uuid": "^13.0.2",
+    "zustand": "^5.0.10"
   },
   "devDependencies": {
     "@types/react": "^19.2.13",
