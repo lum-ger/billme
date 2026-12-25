@@ -168,7 +168,8 @@ jobs:
 
   e2e-server-smoke:
     name: E2E smoke (server mode)
-    runs-on: ubuntu-latest
+    # Playwright has no Chromium build for ubuntu-26.04 (ubuntu-latest) yet.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -220,7 +221,8 @@ jobs:
 
   e2e-server-pro-full:
     name: Full E2E (server mode, Pro accounting)
-    runs-on: ubuntu-latest
+    # Playwright has no Chromium build for ubuntu-26.04 (ubuntu-latest) yet.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
