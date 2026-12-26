@@ -474,9 +474,9 @@ export const runProNonHappyAccountingScenario = async () => {
   assert.equal((await requestJson(state, session, '/api/v1/pro/accounting/policy')).activeChart, 'SKR03');
   cases++;
 
-  // 15. EÜR is explicitly calendar-year 2025 and fails closed for 2027.
+  // 15. Without a taxYear the EÜR means 2025, so a 2027 range fails closed.
   const before2027 = await counts(state, session);
-  await expectError(state, session, '/api/v1/pro/accounting/reports/eur', { from: '2027-01-01', to: '2027-12-31' }, undefined, 400, '2025');
+  await expectError(state, session, '/api/v1/pro/accounting/reports/eur', { from: '2027-01-01', to: '2027-12-31' }, undefined, 400, 'taxYear is required');
   await assertNoAccountingWrite(state, session, before2027, '2027 EÜR fail closed');
   cases++;
 

@@ -5,7 +5,7 @@ import { Button, Card, PageHeader } from '@billme/ui';
 import {
   ProAccountingWorkspace,
   userFacingReference,
-  NATIVE_EUR_2025_RANGE,
+  nativeEurRange,
   reportDateRange,
   type GuvReport,
   type ReportFilterState,
@@ -26,7 +26,7 @@ import { ipc } from '../ipc/client';
 import { useAccountsQuery } from '../hooks/useAccounts';
 import { useSettingsQuery } from '@billme/desktop-renderer/hooks/useSettings';
 import { localIsoDate } from '@billme/desktop-utils';
-import { accountingErrorSentence, accountingErrorText } from '@billme/accounting-shared';
+import { accountingErrorSentence, accountingErrorText, isSupportedEurTaxYear } from '@billme/accounting-shared';
 import { calculateInvoiceTaxSnapshot, resolveInvoiceTaxMode } from '@billme/server-core/services';
 import { useImportSkrMutation, useProLedgerAccountsQuery, useProLedgerStatsQuery } from '../hooks/useProLedger';
 import type { IpcArgs, IpcResult } from '@billme/desktop-contracts-pro/contract';
@@ -83,10 +83,6 @@ const withComparison = async (filters: ReportFilterState, load: (range: { from?:
   return withPreviousYear(current, await load(previousYearRange(range)));
 };
 
-const nativeEurRange = (taxYear: number) => taxYear === 2026
-  ? { from: '2026-01-01', to: '2026-12-31', label: '2026' }
-  : NATIVE_EUR_2025_RANGE;
-
 const requireMutationReason = (reason: string, operation: string): string => {
   const normalized = reason.trim();
   if (!normalized) throw new Error(`${operation}: Audit-Grund erforderlich.`);
@@ -96,7 +92,7 @@ const requireMutationReason = (reason: string, operation: string): string => {
 type NativeEurListItem = IpcResult<'eur:listItems'>[number];
 
 const mapNativeEurCashItem = (item: NativeEurListItem): EurCashItem => {
-  if (item.classification && item.classification.taxYear !== 2025 && item.classification.taxYear !== 2026) {
+  if (item.classification && !isSupportedEurTaxYear(item.classification.taxYear)) {
     throw new Error(`EUR_UNSUPPORTED_TAX_YEAR:${item.classification.taxYear}`);
   }
   const classification = item.classification ? { ...item.classification } : undefined;

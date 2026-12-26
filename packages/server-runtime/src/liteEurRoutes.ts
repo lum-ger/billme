@@ -45,7 +45,7 @@ export const liteEurAnnexFactBodySchema = z.object({ taxYear: eurTaxYear, annex:
 const mapEurError = (error: unknown): never => {
   if (!(error instanceof Error)) throw error;
   if (error.message === 'EUR_PROFILE_REQUIRED') throw new ApiError(409, 'EÜR ist nur für ein Einzelunternehmen mit Gewinnermittlung EÜR verfügbar.');
-  if (error.message === 'EUR_RANGE_2025_REQUIRED' || error.message === 'EUR_RANGE_2026_REQUIRED') throw new ApiError(400, 'EÜR verwendet ausschließlich vollständige Kalenderjahre.');
+  if (/^EUR_RANGE_\d{4}_REQUIRED$/.test(error.message)) throw new ApiError(400, 'EÜR verwendet ausschließlich vollständige Kalenderjahre.');
   if (error.message === 'EUR_SERVER_REPORT_UNAVAILABLE') throw new ApiError(503, 'Native EÜR-Daten sind derzeit nicht verfügbar.');
   if (error.message === 'EUR_SOURCE_NOT_FOUND') throw new ApiError(400, 'Die EÜR-Cash-Quelle ist im gewählten Kalenderzeitraum nicht vorhanden.');
   if (error.message === 'EUR_FACT_IDEMPOTENCY_CONFLICT') throw new ApiError(409, error.message);
@@ -284,11 +284,11 @@ export const registerLiteEurRoutes = (app: FastifyInstance): void => {
       return mapEurError(error);
     }
   }});
-  typedRoute(app, { method: 'GET', url: `${prefix}/facts/cash`, query: z.object({ taxYear: z.coerce.number().int().refine((year) => year === 2025 || year === 2026) }), async handler({ request, query }) {
+  typedRoute(app, { method: 'GET', url: `${prefix}/facts/cash`, query: z.object({ taxYear: z.coerce.number().int().refine(isSupportedEurTaxYear, 'Unsupported EÜR year') }), async handler({ request, query }) {
     const session = await requireSession(app, 'lite', request.headers.authorization);
     return listServerEurCashFacts(requireDatabase(app), session.scope, query.taxYear);
   }});
-  typedRoute(app, { method: 'GET', url: `${prefix}/facts/annex`, query: z.object({ taxYear: z.coerce.number().int().refine((year) => year === 2025 || year === 2026), annex: z.string().trim().min(1).optional() }), async handler({ request, query }) {
+  typedRoute(app, { method: 'GET', url: `${prefix}/facts/annex`, query: z.object({ taxYear: z.coerce.number().int().refine(isSupportedEurTaxYear, 'Unsupported EÜR year'), annex: z.string().trim().min(1).optional() }), async handler({ request, query }) {
     const session = await requireSession(app, 'lite', request.headers.authorization);
     return listServerEurAnnexFacts(requireDatabase(app), session.scope, query.taxYear, query.annex);
   }});

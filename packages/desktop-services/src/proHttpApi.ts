@@ -1,3 +1,4 @@
+import { isSupportedEurTaxYear } from '@billme/accounting-shared';
 import {
   accountSuggestionRuleSchema,
   appSettingsSchema,
@@ -137,7 +138,7 @@ const guvClientReportSchema = z.object({
   mappingHealth: mappingHealthSchema,
 });
 const eurReportSchema = z.object({
-  taxYear: z.union([z.literal(2025), z.literal(2026)]),
+  taxYear: z.number().int().refine(isSupportedEurTaxYear, 'Unsupported EÜR year'),
   from: z.string(),
   to: z.string(),
   rows: z.array(z.object({
@@ -181,7 +182,7 @@ const eurCashItemSchema = z.object({
     auditId: z.string().optional(),
   })).optional(),
   classification: z.object({
-    id: z.string(), sourceType: z.enum(['transaction', 'invoice']), sourceId: z.string(), taxYear: z.union([z.literal(2025), z.literal(2026)]), eurLineId: z.string().optional(), excluded: z.boolean(), vatMode: z.enum(['none', 'default']), vatRate: z.number().optional(), note: z.string().optional(), updatedAt: z.string(),
+    id: z.string(), sourceType: z.enum(['transaction', 'invoice']), sourceId: z.string(), taxYear: z.number().int().refine(isSupportedEurTaxYear, 'Unsupported EÜR year'), eurLineId: z.string().optional(), excluded: z.boolean(), vatMode: z.enum(['none', 'default']), vatRate: z.number().optional(), note: z.string().optional(), updatedAt: z.string(),
   }).optional(),
 });
 const bwa01ReportSchema = z.object({
@@ -798,7 +799,7 @@ export const createProWebClient = (config: ProWebClientConfig) => {
     listReportSnapshots(reportType?: string) {
       return requestJson({ parser: parseArray(reportSnapshotParser), query: reportType ? { reportType } : undefined }, '/api/v1/pro/accounting/reports/snapshots');
     },
-    createReportSnapshot(input: { reportType: string; taxYear?: 2025 | 2026; from?: string; to?: string; asOfDate?: string; chart?: 'SKR03' | 'SKR04'; profile?: string; reason: string }) {
+    createReportSnapshot(input: { reportType: string; taxYear?: number; from?: string; to?: string; asOfDate?: string; chart?: 'SKR03' | 'SKR04'; profile?: string; reason: string }) {
       return requestJson({ method: 'POST', body: input, parser: reportSnapshotParser }, '/api/v1/pro/accounting/reports/snapshots');
     },
     getAccountMappingHealth(chart?: 'SKR03' | 'SKR04', reportType?: 'bwa01' | 'management-guv' | 'hgb-guv' | 'hgb-bilanz', asOfDate?: string) {
@@ -1630,7 +1631,7 @@ export const createProHttpBillmeApi = ({ fallback, onInvoke, downloadBlob, ...cl
           const snapshotArgs = isRecord(parsedArgs.args) ? parsedArgs.args : {};
           const result = await client.createReportSnapshot({
             reportType: parsedArgs.reportType,
-            taxYear: snapshotArgs.taxYear === 2025 || snapshotArgs.taxYear === 2026 ? snapshotArgs.taxYear : undefined,
+            taxYear: typeof snapshotArgs.taxYear === 'number' && isSupportedEurTaxYear(snapshotArgs.taxYear) ? snapshotArgs.taxYear : undefined,
             from: typeof snapshotArgs.from === 'string' ? snapshotArgs.from : undefined,
             to: typeof snapshotArgs.to === 'string' ? snapshotArgs.to : undefined,
             asOfDate: typeof snapshotArgs.asOfDate === 'string' ? snapshotArgs.asOfDate : undefined,

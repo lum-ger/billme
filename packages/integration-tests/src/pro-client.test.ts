@@ -322,6 +322,36 @@ describe('pro renderer client against the embedded backend', () => {
     assert.ok(pkg);
   });
 
+  test('an EÜR year without its own form runs in Pro on the newest one, marked provisional', async () => {
+    // 2030: no other case dates anything there, not even one that uses today's date.
+    const accountId = `bank-2030-${randomUUID().slice(0, 6)}`;
+    await api().accounts.upsert({ account: bankAccount(accountId) } as never);
+    await importBankRows(api() as never, accountId, [
+      ['2030-02-01', -40, 'Telekom', 'Telefon 2030'],
+      ['2030-02-02', 500, 'Inhaber', 'Einlage 2030'],
+    ]);
+    const itemOf = async (purpose: string) => (await api().eur.listItems({ taxYear: 2030 })).find((item) => item.purpose === purpose)!;
+    const phone = await itemOf('Telefon 2030');
+    assert.ok(phone, 'the 2030 bank line is an EÜR source');
+    assert.ok(!(await api().eur.listItems({ taxYear: 2026 })).some((item) => item.purpose === 'Telefon 2030'), 'and none of 2026');
+    const classified = await api().eur.upsertClassification({ sourceType: 'transaction', sourceId: phone.sourceId, taxYear: 2030, eurLineId: 'E2026_KZ280', vatMode: 'none', reason: 'Telefon geprüft' });
+    assert.deepEqual([classified.taxYear, classified.eurLineId], [2030, 'E2026_KZ280']);
+    const deposit = await itemOf('Einlage 2030');
+    const fact = await api().eur.saveCashFact({ sourceType: 'transaction', sourceId: deposit.sourceId, taxYear: 2030, kind: 'private-contribution', amountNet: 500, reason: 'Privateinlage' });
+    assert.deepEqual((await api().eur.listCashFacts({ taxYear: 2030 })).map((row) => row.id), [fact.id]);
+    const report = await api().eur.getReport({ taxYear: 2030 });
+    assert.deepEqual([report.taxYear, report.summary.incomeTotal, report.summary.expenseTotal], [2030, 0, 40], 'the deposit is neutral');
+    const raw = await h.raw('GET', '/accounting/reports/eur?taxYear=2030');
+    assert.equal(raw.status, 200, raw.text);
+    assert.equal(raw.body.catalog.provisional, true);
+    const snapshot = await h.raw('POST', '/accounting/reports/snapshots', { reportType: 'eur', taxYear: 2030, reason: 'Zwischenstand' });
+    assert.equal(snapshot.status, 200, snapshot.text);
+    assert.equal(snapshot.body.taxYear, 2030);
+    const listed = await h.raw('GET', '/accounting/reports/snapshots?reportType=eur&taxYear=2030');
+    assert.deepEqual(listed.body.map((row: { id: string }) => row.id), [snapshot.body.id]);
+    assert.equal((await h.raw('GET', '/accounting/reports/eur?taxYear=2024')).status, 400, 'a year before the first form stays refused');
+  });
+
   test('"Buchen" sets Privateinlage/Privatentnahme in Pro like the CLI; only in its direction; a line replaces it; facts from Auswertungen stay', async () => {
     const accountId = `bank-privat-${randomUUID().slice(0, 6)}`;
     await api().accounts.upsert({ account: bankAccount(accountId) } as never);

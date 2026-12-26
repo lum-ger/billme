@@ -3,7 +3,9 @@ import { Button, Card, Checkbox, FeedbackProvider, Input, Select, useActionFeedb
 import { positionTitle } from '../domain/references';
 import {
   isSupportedEurTaxYear,
-  LATEST_SUPPORTED_EUR_TAX_YEAR,
+  defaultEurTaxYear,
+  eurTaxYearOptions,
+  isProvisionalEurTaxYear,
   SUPPORTED_EUR_TAX_YEARS,
   type SupportedEurTaxYear,
 } from '@billme/accounting-shared';
@@ -169,7 +171,7 @@ function ReportsViewContent({ dataAdapter, chartFramework, businessReportingProf
   const reportRequestId = useRef(0);
   const [reportLoadStates, setReportLoadStates] = useState<Partial<Record<ReportTabId, ReportLoadState>>>({});
   const [eurItems, setEurItems] = useState<EurCashItem[]>([]);
-  const [eurTaxYear, setEurTaxYear] = useState<SupportedEurTaxYear>(LATEST_SUPPORTED_EUR_TAX_YEAR);
+  const [eurTaxYear, setEurTaxYear] = useState<SupportedEurTaxYear>(() => defaultEurTaxYear());
   const eurTaxYearUserSelected = useRef(false);
   const [eurItemsLoading, setEurItemsLoading] = useState(false);
   const [eurItemsError, setEurItemsError] = useState<string | null>(null);
@@ -752,7 +754,7 @@ function ReportsViewContent({ dataAdapter, chartFramework, businessReportingProf
                 }
               }}
             >
-              {SUPPORTED_EUR_TAX_YEARS.map((year) => <option key={year} value={year}>{year}</option>)}
+              {eurTaxYearOptions().map((year) => <option key={year} value={year}>{isProvisionalEurTaxYear(year) ? `${year} (vorläufig)` : year}</option>)}
             </Select>
             <Button type="button" variant="secondary" onClick={() => setReportsRetryKey((current) => current + 1)} disabled={eurItemsLoading} aria-busy={eurItemsLoading}>
               {eurItemsLoading ? 'Lade Quellen…' : 'Quellen aktualisieren'}
