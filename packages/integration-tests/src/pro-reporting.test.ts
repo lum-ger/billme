@@ -1382,13 +1382,15 @@ describe('pro reporting', () => {
     const registerRow = async (id: string, year = 2026) => { const row = (await get<{ rows: Array<{ assetId: string; opening: number; additions: number; disposals: number; depreciation: number; closing: number }> }>(h, `/accounting/assets/register?year=${year}`)).rows.find((candidate) => candidate.assetId === id)!; return [row.opening, row.additions, row.disposals, row.depreciation, row.closing]; };
 
     test('a deleted sale draft takes the sale back: AfA and book value reversed, the asset active and planned again, the year-end AfA possible', async () => {
+      // The undo is booked today, so the whole case lives in the running year.
+      const year = Number(today().slice(0, 4));
       const number = `A-UNDO-${randomUUID().slice(0, 4)}`;
-      const created = await save({ assetNumber: number, usefulLifeYears: 1, activationDate: '2026-01-01', acquisitionCost: 1200 });
+      const created = await save({ assetNumber: number, usefulLifeYears: 1, activationDate: `${year}-01-01`, acquisitionCost: 1200 });
       const assetId = created.body.id as string;
-      const invoice = await saleOf(number, assetId, 1500);
-      const sold = await sellTo(assetId, invoice.id, 1500);
+      const invoice = await saleOf(number, assetId, 1500, `${year}-01-31`);
+      const sold = await sellTo(assetId, invoice.id, 1500, `${year}-01-31`);
       assert.equal(sold.status, 200, sold.text);
-      const afa = (await journal(h)).find((entry) => entry.bookingText === `AfA ${number} 2026 bis Abgang`)!;
+      const afa = (await journal(h)).find((entry) => entry.bookingText === `AfA ${number} ${year} bis Abgang`)!;
       assert.ok(afa, 'the sale booked the AfA up to January');
 
       await h.api.invoices.delete({ id: invoice.id, reason: 'Verkauf geplatzt' });
@@ -1396,13 +1398,13 @@ describe('pro reporting', () => {
       assert.deepEqual([asset.status, asset.disposalDate ?? null], ['aktiv', null], 'the asset is on the books again');
       const entries = await journal(h);
       assert.deepEqual([entries.find((entry) => entry.id === sold.body.journalEntryId)!.status, entries.find((entry) => entry.id === afa.id)!.status], ['reversed', 'reversed'], 'book value and AfA of the sale are reversed');
-      assert.deepEqual(await scheduleOf(assetId), [[2026, 1200, 12, 'planned']], 'the plan is back');
-      assert.deepEqual(await registerRow(assetId), [0, 1200, 0, 0, 1200], 'the Anlagenspiegel shows no disposal and no AfA');
+      assert.deepEqual(await scheduleOf(assetId), [[year, 1200, 12, 'planned']], 'the plan is back');
+      assert.deepEqual(await registerRow(assetId, year), [0, 1200, 0, 0, 1200], 'the Anlagenspiegel shows no disposal and no AfA');
       assert.equal(money(net((await journal(h)).filter((entry) => entry.reference === number), '0440')), 1200, 'the asset account carries the cost again');
 
-      const yearEnd = await depreciate(assetId);
+      const yearEnd = await depreciate(assetId, { year, postingDate: `${year}-12-31` });
       assert.equal(yearEnd.status, 200, yearEnd.text);
-      assert.deepEqual(await registerRow(assetId), [0, 1200, 0, 1200, 0], 'the year-end AfA after the undo');
+      assert.deepEqual(await registerRow(assetId, year), [0, 1200, 0, 1200, 0], 'the year-end AfA after the undo');
       await assertLedgerConsistent(h);
     });
 
@@ -1483,7 +1485,7 @@ describe('pro reporting', () => {
       assert.match(outside.text, /INVALID_DEPRECIATION_POSTING_DATE/);
       const health = await get<{ missingDepreciation?: Array<{ assetNumber: string; year: number }> }>(h, '/accounting/health');
       assert.ok(health.missingDepreciation?.some((row) => row.assetNumber === 'A-PAST' && row.year === 2025), JSON.stringify(health.missingDepreciation));
-      assert.ok(!health.missingDepreciation?.some((row) => row.assetNumber === 'A-PAST' && row.year === 2026), 'the running year is not missing yet');
+      assert.ok(!health.missingDepreciation?.some((row) => row.assetNumber === 'A-PAST' && row.year === Number(today().slice(0, 4))), 'the running year is not missing yet');
     });
 
     test('computer hardware with a 1-year life is written off in the year of acquisition; other classes still spread', async () => {

@@ -69,7 +69,8 @@ describe('pro renderer client against the embedded backend', () => {
   });
 
   test('the invoice lifecycle through the client: issue, preview, post replay, vendors and incoming invoices, open items, payments, reversal', async () => {
-    const invoice = await issue(h, { client: 'Client GmbH' });
+    // Dated in 2026 like every report range below, whatever year the suite runs in.
+    const invoice = await issue(h, { client: 'Client GmbH', date: '2026-01-15' });
     const preview = await api().pro.previewOutgoingInvoiceAccounting({ invoiceId: invoice.id });
     assert.equal(preview.status, 'ready');
     assert.deepEqual(preview.snapshot?.lines.map((line) => [line.accountNumber, line.debitAmount, line.creditAmount]), [['1400', 238, 0], ['8400', 0, 200], ['1776', 0, 38]]);
