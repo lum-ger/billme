@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import { LATEST_SUPPORTED_EUR_TAX_YEAR } from '@billme/accounting-shared';
 import { PRODUCTS, startProduct, type LiteHarness } from './harness.js';
 import { datevEvidence, draftInvoice, issueInvoice, today } from './fixtures.js';
 import { addBankAccount, approveDraft, bankTransactions, bankTx, getDraft, importCsv, postDraft } from './pro-fixtures.js';
@@ -73,6 +74,8 @@ import { addBankAccount, approveDraft, bankTransactions, bankTx, getDraft, impor
  * - auth: any of these routes reachable without the local token
  */
 const YEAR = new Date().getFullYear();
+/** A year without its own Anlage EÜR is calculated with the newest one, so its line ids carry that form's year. */
+const EUR_FORM = `E${Math.min(YEAR, LATEST_SUPPORTED_EUR_TAX_YEAR)}`;
 const MAP = { dateColumn: 'Date', amountColumn: 'Amount', counterpartyColumn: 'Name', purposeColumn: 'Purpose' };
 const HEADER = 'Date,Amount,Name,Purpose';
 const QONTO_HEADER = 'Status;Abrechnungsdatum (UTC);Abrechnungstag (lokal);Datum des Vorgangs (UTC);Datum des Vorgangs (lokal);Gesamtbetrag (inkl. MwSt.);Soll;Haben;Kontostand;Währung;Gesamtbetrag (inkl. MwSt.) (lokal);Währung (lokal);MwSt.-Betrag insgesamt;Gesamtbetrag (ohne MwSt.);MwSt.-Betrag (7.0%);Betrag (ohne 7.0% MwSt.);MwSt.-Betrag (19.0%);Betrag (ohne 19.0% MwSt.);Kontoname;Konto-IBAN;Name der Gegenpartei;IBAN der Gegenpartei;Zahlungsart;Kartenname;Veranlasst von;E-Mail-Adresse des Initiators;Team;Anhang;Anhang erforderlich;Anhang verloren gegangen;Transaktions-ID;Referenz;Notiz;Bank;Konto ID;Cashflow-Kategorie;Cashflow-Unterkategorie';
@@ -649,7 +652,7 @@ for (const product of PRODUCTS) describe(`transactions, banking and cash (${prod
         await h.api.transactions.link({ transactionId: payment.id, invoiceId: invoice.id });
         assert.equal((await invoiceOf(invoice.id)).status, 'paid', 'the gross amount settles the invoice');
         const feeItem = (await euerItems()).find((item) => item.sourceId === fee.id)!;
-        assert.equal(feeItem.suggestedLineId, `E${YEAR}_KZ183`, 'the fee is a Nebenkosten des Geldverkehrs expense');
+        assert.equal(feeItem.suggestedLineId, `${EUR_FORM}_KZ183`, 'the fee is a Nebenkosten des Geldverkehrs expense');
       }
     });
 
@@ -1635,16 +1638,16 @@ for (const product of PRODUCTS) describe(`transactions, banking and cash (${prod
       const { tx, entry } = await matchedPair(-119);
       const net = smallBusiness ? 119 : 100;
       const splits = [
-        { amountNet: money(net * 0.7), deductibility: 'deductible', lineId: `E${YEAR}_KZ175`, reason: '70 % abziehbar' },
-        { amountNet: money(net * 0.3), deductibility: 'non-deductible', lineId: `E${YEAR}_KZ165`, reason: '30 % nicht abziehbar' },
+        { amountNet: money(net * 0.7), deductibility: 'deductible', lineId: `${EUR_FORM}_KZ175`, reason: '70 % abziehbar' },
+        { amountNet: money(net * 0.3), deductibility: 'non-deductible', lineId: `${EUR_FORM}_KZ165`, reason: '30 % nicht abziehbar' },
       ];
-      const classified = await h.raw('PUT', '/reports/eur/classifications', { sourceType: 'transaction', sourceId: tx.id, taxYear: YEAR, eurLineId: `E${YEAR}_KZ175`, vatMode: 'default', vatRate: 19, splits, reason: 'Bewirtung geprüft' });
+      const classified = await h.raw('PUT', '/reports/eur/classifications', { sourceType: 'transaction', sourceId: tx.id, taxYear: YEAR, eurLineId: `${EUR_FORM}_KZ175`, vatMode: 'default', vatRate: 19, splits, reason: 'Bewirtung geprüft' });
       assert.equal(classified.status, 200, classified.text);
       const before = await h.api.eur.getReport({ taxYear: YEAR });
       await h.api.cash.matchEntry({ id: entry.id, transactionId: tx.id, expectedCashDate: entry.originalCashDate, reason: 'Bewirtungsbeleg zum Umsatz' });
       const items = await euerItems();
       const moved = items.find((item) => item.sourceId === entry.id)!;
-      assert.deepEqual([moved.classification?.eurLineId, moved.classification?.vatMode, moved.classification?.vatRate], [`E${YEAR}_KZ175`, 'default', 19], 'the entry carries the decision');
+      assert.deepEqual([moved.classification?.eurLineId, moved.classification?.vatMode, moved.classification?.vatRate], [`${EUR_FORM}_KZ175`, 'default', 19], 'the entry carries the decision');
       assert.deepEqual(moved.splits?.map((split) => split.amountNet), splits.map((split) => split.amountNet));
       assert.equal(items.filter((item) => item.sourceId === tx.id).length, 0);
       const after = await h.api.eur.getReport({ taxYear: YEAR });

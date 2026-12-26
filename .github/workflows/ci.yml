@@ -35,7 +35,8 @@ on:
 jobs:
   validate:
     name: Validate (Typecheck, Tests, Build)
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest is 26.04, where Playwright 1.58 cannot install Chromium.
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -54,7 +55,7 @@ jobs:
           cache: pnpm
 
       - name: Install native runtime libraries
-        run: sudo apt-get update && sudo apt-get install -y libsecret-1-0
+        run: sudo apt-get update && sudo apt-get install -y libsecret-1-0 poppler-utils
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -168,7 +169,8 @@ jobs:
 
   e2e-server-smoke:
     name: E2E smoke (server mode)
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest is 26.04, where Playwright 1.58 cannot install Chromium.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -192,6 +194,9 @@ jobs:
 
       - name: Prepare legacy SQLite test binding
         run: pnpm ci:prepare-sqlite-tests
+
+      - name: Install PDF tools
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
 
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
@@ -220,7 +225,8 @@ jobs:
 
   e2e-server-pro-full:
     name: Full E2E (server mode, Pro accounting)
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest is 26.04, where Playwright 1.58 cannot install Chromium.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -244,6 +250,9 @@ jobs:
 
       - name: Prepare legacy SQLite test binding
         run: pnpm ci:prepare-sqlite-tests
+
+      - name: Install PDF tools
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
 
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium

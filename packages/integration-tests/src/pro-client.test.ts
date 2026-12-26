@@ -69,7 +69,8 @@ describe('pro renderer client against the embedded backend', () => {
   });
 
   test('the invoice lifecycle through the client: issue, preview, post replay, vendors and incoming invoices, open items, payments, reversal', async () => {
-    const invoice = await issue(h, { client: 'Client GmbH' });
+    // Dated in 2026 like every report range below, whatever year the suite runs in.
+    const invoice = await issue(h, { client: 'Client GmbH', date: '2026-01-15' });
     const preview = await api().pro.previewOutgoingInvoiceAccounting({ invoiceId: invoice.id });
     assert.equal(preview.status, 'ready');
     assert.deepEqual(preview.snapshot?.lines.map((line) => [line.accountNumber, line.debitAmount, line.creditAmount]), [['1400', 238, 0], ['8400', 0, 200], ['1776', 0, 38]]);
@@ -172,7 +173,9 @@ describe('pro renderer client against the embedded backend', () => {
     const vat = await api().pro.getVatSummary({});
     assert.ok(vat.rows.length > 0);
     assert.ok(vat.kennzahlen!.rows.some((row) => row.kennziffer === '83'), 'the UStVA Kennzahlen parse through the client');
-    const month = today().slice(0, 7);
+    // Preparing a UStVA soft-locks its month. A fixed month that no later case posts into, not the current one:
+    // the asset case below posts to 2026-12-31 and would be refused whenever the suite runs in December.
+    const month = '2026-02';
     const prepared = await api().pro.prepareTaxExport({ kind: 'ustva', period: month, idempotencyKey: `client-${randomUUID()}`, reason: 'UStVA über den Client' });
     assert.deepEqual([prepared.artifact.kind, prepared.artifact.submissionReady], ['ustva', false]);
     assert.equal((await api().pro.getTaxExportArtifact({ kind: 'ustva', id: prepared.run.id })).sourceHash, prepared.artifact.sourceHash);
