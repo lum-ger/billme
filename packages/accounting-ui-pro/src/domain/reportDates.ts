@@ -3,7 +3,6 @@ import type { BusinessReportingProfile, ReportFilterState, ReportPeriodPreset } 
 
 const MONTH_PATTERN = /^(\d{4})-(\d{2})$/;
 
-/** EÜR is calendar-year based; both catalog years are supported by the native runtime. */
 /** Today as the local calendar day; a UTC day is yesterday shortly after midnight in Germany. */
 export const localToday = (date = new Date()): string =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -20,7 +19,8 @@ export const NATIVE_EUR_2026_RANGE = Object.freeze({
   label: '2026',
 });
 
-export const nativeEurRange = (taxYear: number) => taxYear === 2026 ? NATIVE_EUR_2026_RANGE : NATIVE_EUR_2025_RANGE;
+/** EÜR is calendar-year based. */
+export const nativeEurRange = (taxYear: number) => ({ from: `${taxYear}-01-01`, to: `${taxYear}-12-31`, label: String(taxYear) });
 
 export const monthToFirstDay = (month?: string): string | undefined => {
   const match = month?.match(MONTH_PATTERN);

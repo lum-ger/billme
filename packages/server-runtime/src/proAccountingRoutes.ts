@@ -21,7 +21,7 @@ import type {
   AccountingAccountMapping,
   IncomingInvoiceEntity,
 } from '@billme/accounting-shared';
-import { CorrectionSettlementError, INCOMING_INVOICE_DOCUMENT_UPLOAD_BODY_LIMIT } from '@billme/accounting-shared';
+import { CorrectionSettlementError, INCOMING_INVOICE_DOCUMENT_UPLOAD_BODY_LIMIT, isSupportedEurTaxYear } from '@billme/accounting-shared';
 import { createPostgresProAccountingRepository, getLedgerChecks, getLedgerPartnerDetail, getLedgerPartners, setLedgerCheckDismissal, getLedgerOverview, getMoneyAccountYear, getTaxPayments, getVatAnalytics, listDatevPartyRows, runJournalImport, freezeServerEurSnapshot, getServerEurReport, getServerEurSnapshot, listServerEurAnnexFacts, listServerEurCashFacts, listServerEurCashItems, listServerEurSnapshots, saveServerEurAnnexFact, saveServerEurCashFact, saveServerEurClassificationFact } from '@billme/server-data';
 import {
   accountingAccountMappingSchema,
@@ -128,10 +128,13 @@ const idParams = z.object({ id: z.string().min(1) });
 const transactionParams = z.object({ transactionId: z.string().min(1) });
 const draftParams = z.object({ draftId: z.string().min(1) });
 const reportRange = z.object({ from: z.string().optional(), to: z.string().optional(), chart: z.enum(['SKR03', 'SKR04']).optional(), profile: z.string().trim().min(1).optional() });
-export const reportSnapshotQuerySchema = z.object({ reportType: z.enum(['susa', 'eur', 'guv', 'management-guv', 'hgb-guv', 'bilanz', 'hgb-bilanz', 'bwa01']).optional(), taxYear: z.coerce.number().int().refine((year) => year === 2025 || year === 2026).optional() });
+const eurTaxYearBody = z.number().int().refine(isSupportedEurTaxYear, 'Unsupported EÜR year');
+/** 2025 keeps its own repository path; every later year runs on the server EÜR (a year without its own form on the newest one). */
+const usesServerEur = (taxYear: number | undefined): taxYear is number => taxYear !== undefined && taxYear > 2025;
+export const reportSnapshotQuerySchema = z.object({ reportType: z.enum(['susa', 'eur', 'guv', 'management-guv', 'hgb-guv', 'bilanz', 'hgb-bilanz', 'bwa01']).optional(), taxYear: z.coerce.number().int().refine(isSupportedEurTaxYear, 'Unsupported EÜR year').optional() });
 export const reportSnapshotBodySchema = z.object({
   reportType: z.enum(['susa', 'eur', 'guv', 'management-guv', 'hgb-guv', 'bilanz', 'hgb-bilanz', 'bwa01']),
-  taxYear: z.union([z.literal(2025), z.literal(2026)]).optional(),
+  taxYear: eurTaxYearBody.optional(),
   from: z.string().optional(),
   to: z.string().optional(),
   asOfDate: z.string().optional(),
@@ -141,7 +144,7 @@ export const reportSnapshotBodySchema = z.object({
 }).superRefine((body, ctx) => {
   if (body.reportType !== 'eur') return;
   const year = body.taxYear ?? 2025;
-  if (body.taxYear === undefined && (body.from?.startsWith('2026-') || body.to?.startsWith('2026-') || body.asOfDate?.startsWith('2026-'))) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['taxYear'], message: 'taxYear is required for 2026.' });
+  if (body.taxYear === undefined && [body.from, body.to, body.asOfDate].some((date) => usesServerEur(Number(date?.slice(0, 4))))) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['taxYear'], message: 'taxYear is required for 2026.' });
   if (body.from !== undefined && body.from !== `${year}-01-01`) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['from'], message: `EÜR snapshots require ${year}-01-01.` });
   if (body.to !== undefined && body.to !== `${year}-12-31`) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['to'], message: `EÜR snapshots require ${year}-12-31.` });
   if (body.asOfDate !== undefined && body.asOfDate !== `${year}-12-31`) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['asOfDate'], message: `EÜR snapshots require ${year}-12-31.` });
@@ -170,7 +173,7 @@ const mappingPositionsQuery = mappingPositionsQuerySchema;
 const mappingOverrideBody = mappingOverrideBodySchema;
 export const susaReportQuerySchema = reportRange.extend({ asOfDate: z.string().optional() });
 export const eurReportQuerySchema = z.object({
-  taxYear: z.coerce.number().int().refine((year) => year === 2025 || year === 2026, 'Unsupported EÜR year').optional(),
+  taxYear: z.coerce.number().int().refine(isSupportedEurTaxYear, 'Unsupported EÜR year').optional(),
   from: z.string().optional(),
   to: z.string().optional(),
   onlyUnclassified: z.union([z.boolean(), z.enum(['true', 'false']).transform((value) => value === 'true')]).optional(),
@@ -183,7 +186,7 @@ export const eurReportQuerySchema = z.object({
   offset: z.coerce.number().int().min(0).optional(),
 }).superRefine((value, ctx) => {
   const year = value.taxYear ?? 2025;
-  if (value.taxYear === undefined && (value.from?.startsWith('2026-') || value.to?.startsWith('2026-'))) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['taxYear'], message: 'taxYear is required for 2026' });
+  if (value.taxYear === undefined && [value.from, value.to].some((date) => usesServerEur(Number(date?.slice(0, 4))))) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['taxYear'], message: 'taxYear is required from 2026 on' });
   if (value.from !== undefined && value.from !== `${year}-01-01`) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['from'], message: `EÜR requires ${year}-01-01.` });
   if (value.to !== undefined && value.to !== `${year}-12-31`) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['to'], message: `EÜR requires ${year}-12-31.` });
 }).transform((value) => ({
@@ -195,26 +198,26 @@ export const eurReportQuerySchema = z.object({
 export const eurClassificationBodySchema = z.object({
   sourceType: z.enum(['transaction', 'invoice']),
   sourceId: z.string().min(1),
-  taxYear: z.union([z.literal(2025), z.literal(2026)]),
+  taxYear: eurTaxYearBody,
   eurLineId: z.string().min(1).optional(),
   excluded: z.boolean().default(false),
   vatMode: z.enum(['none', 'default']).default('none'),
   vatRate: z.number().min(0).max(100).optional(),
   note: z.string().max(1000).optional(),
-  /** Privateinlage/Privatentnahme instead of a line (2026); stored as the payment's cash fact. */
+  /** Privateinlage/Privatentnahme instead of a line (from 2026 on); stored as the payment's cash fact. */
   kind: z.enum(['private-withdrawal', 'private-contribution']).optional(),
   reason: reasonSchema,
 });
 export const eurCashFactBodySchema = z.object({
   sourceType: z.enum(['transaction', 'invoice']), sourceId: z.string().trim().min(1),
-  taxYear: z.union([z.literal(2025), z.literal(2026)]),
+  taxYear: eurTaxYearBody,
   kind: z.enum(['income', 'expense', 'private-withdrawal', 'private-contribution', 'pass-through']),
   amountNet: z.number().finite().nonnegative(), flowType: z.enum(['income', 'expense']).optional(), eurLineId: z.string().trim().min(1).optional(),
   splits: z.array(z.object({ amountNet: z.number().finite().nonnegative(), deductibility: z.enum(['deductible', 'non-deductible']).optional(), classification: z.enum(['deductible', 'non-deductible']).optional(), deductible: z.boolean().optional(), lineId: z.string().trim().min(1).optional(), reason: z.string().trim().min(1), auditId: z.string().trim().min(1).optional() })).optional(),
   idempotencyKey: z.string().trim().min(1).optional(), reason: reasonSchema,
 });
 export const eurAnnexFactBodySchema = z.object({
-  taxYear: z.union([z.literal(2025), z.literal(2026)]), annex: z.string().trim().min(1), lineId: z.string().trim().min(1), amount: z.number().finite(), sourceId: z.string().trim().min(1).optional(), date: z.string().optional(), idempotencyKey: z.string().trim().min(1).optional(), reason: reasonSchema,
+  taxYear: eurTaxYearBody, annex: z.string().trim().min(1), lineId: z.string().trim().min(1), amount: z.number().finite(), sourceId: z.string().trim().min(1).optional(), date: z.string().optional(), idempotencyKey: z.string().trim().min(1).optional(), reason: reasonSchema,
 });
 export const datevExportQuerySchema = z.object({
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -673,13 +676,13 @@ export const registerProAccountingRoutes = (app: FastifyInstance, options: ProAc
     async handler({ request, query }) {
       const session = await requireProSession(app, request.headers.authorization);
       try {
-        const items = query.taxYear === 2026
+        const items = usesServerEur(query.taxYear)
           ? await listServerEurCashItems(requireDatabase(app), session.scope, query)
           : await repositoryFor(app).listEurCashItems(session.scope, query);
         return filterEurListItems(items, query);
       } catch (error) {
         if (error instanceof Error && error.message === 'EUR_PROFILE_REQUIRED') throw new ApiError(409, 'EÜR ist nur für ein Einzelunternehmen mit Gewinnermittlung EÜR verfügbar.');
-        if (error instanceof Error && error.message === 'EUR_RANGE_2025_REQUIRED') throw new ApiError(400, 'EÜR verwendet ausschließlich den Kalenderzeitraum 2025.');
+        if (error instanceof Error && /^EUR_RANGE_\d{4}_REQUIRED$/.test(error.message)) throw new ApiError(400, 'EÜR verwendet ausschließlich vollständige Kalenderjahre.');
         if (error instanceof Error && error.message === 'EUR_SERVER_REPORT_UNAVAILABLE') throw new ApiError(503, 'Native EÜR-Daten sind derzeit nicht verfügbar.');
         throw error;
       }
@@ -706,16 +709,16 @@ export const registerProAccountingRoutes = (app: FastifyInstance, options: ProAc
           product: 'pro' as const,
           mutation: mutationFor(session, body.reason),
         };
-        if (body.kind && body.taxYear !== 2026) throw new ApiError(400, 'Privateinlage und Privatentnahme gibt es in der EÜR ab dem Steuerjahr 2026.');
-        return body.taxYear === 2026
+        if (body.kind && !usesServerEur(body.taxYear)) throw new ApiError(400, 'Privateinlage und Privatentnahme gibt es in der EÜR ab dem Steuerjahr 2026.');
+        return usesServerEur(body.taxYear)
           ? await saveServerEurClassificationFact(requireDatabase(app), session.scope, input)
           : await repositoryFor(app).upsertEurClassification(session.scope, input);
       } catch (error) {
         if (error instanceof Error && error.message === 'EUR_PROFILE_REQUIRED') throw new ApiError(409, 'EÜR-Klassifikation ist nur für ein Einzelunternehmen mit Gewinnermittlung EÜR verfügbar.');
         if (error instanceof Error && error.message === 'EUR_SERVER_REPORT_UNAVAILABLE') throw new ApiError(503, 'Native EÜR-Daten sind derzeit nicht verfügbar.');
-        if (error instanceof Error && error.message === 'EUR_SOURCE_NOT_FOUND') throw new ApiError(400, 'Die EÜR-Cash-Quelle ist im Kalenderzeitraum 2025 nicht vorhanden.');
-        if (error instanceof Error && error.message === 'EUR_RANGE_2025_REQUIRED') throw new ApiError(400, 'EÜR verwendet ausschließlich den Kalenderzeitraum 2025.');
-        if (error instanceof Error && error.message === 'EUR_LINE_NOT_FOUND') throw new ApiError(400, 'Die EÜR-Kennziffer ist für den Katalog 2025 nicht vorhanden.');
+        if (error instanceof Error && error.message === 'EUR_SOURCE_NOT_FOUND') throw new ApiError(400, 'Die EÜR-Cash-Quelle ist im gewählten Kalenderzeitraum nicht vorhanden.');
+        if (error instanceof Error && /^EUR_RANGE_\d{4}_REQUIRED$/.test(error.message)) throw new ApiError(400, 'EÜR verwendet ausschließlich vollständige Kalenderjahre.');
+        if (error instanceof Error && error.message === 'EUR_LINE_NOT_FOUND') throw new ApiError(400, 'Die EÜR-Kennziffer gibt es im Katalog des Steuerjahrs nicht.');
         if (error instanceof Error && error.message === 'EUR_COMPUTED_LINE_NOT_CLASSIFIABLE') throw new ApiError(400, 'Berechnete EÜR-Zeilen können nicht direkt klassifiziert werden.');
         if (error instanceof Error && error.message === 'EUR_LINE_FLOW_MISMATCH') throw new ApiError(400, 'Die Zielzeile passt nicht zum Einnahmen-/Ausgabenfluss der Quelle.');
         if (error instanceof Error && error.message === 'EUR_NEUTRAL_KIND_FLOW_MISMATCH') throw new ApiError(400, 'Eine Privateinlage ist ein Zufluss, eine Privatentnahme ein Abfluss.');
@@ -742,7 +745,7 @@ export const registerProAccountingRoutes = (app: FastifyInstance, options: ProAc
   typedRoute(app, {
     method: 'GET',
     url: `${prefix}/reports/eur/facts/cash`,
-    query: z.object({ taxYear: z.coerce.number().int().refine((year) => year === 2025 || year === 2026) }),
+    query: z.object({ taxYear: z.coerce.number().int().refine(isSupportedEurTaxYear, 'Unsupported EÜR year') }),
     async handler({ request, query }) {
       const session = await requireProSession(app, request.headers.authorization);
       return listServerEurCashFacts(requireDatabase(app), session.scope, query.taxYear);
@@ -766,7 +769,7 @@ export const registerProAccountingRoutes = (app: FastifyInstance, options: ProAc
   typedRoute(app, {
     method: 'GET',
     url: `${prefix}/reports/eur/facts/annex`,
-    query: z.object({ taxYear: z.coerce.number().int().refine((year) => year === 2025 || year === 2026), annex: z.string().trim().min(1).optional() }),
+    query: z.object({ taxYear: z.coerce.number().int().refine(isSupportedEurTaxYear, 'Unsupported EÜR year'), annex: z.string().trim().min(1).optional() }),
     async handler({ request, query }) {
       const session = await requireProSession(app, request.headers.authorization);
       return listServerEurAnnexFacts(requireDatabase(app), session.scope, query.taxYear, query.annex);
@@ -1123,7 +1126,7 @@ export const registerProAccountingRoutes = (app: FastifyInstance, options: ProAc
     async handler({ request, query }) {
       const session = await requireProSession(app, request.headers.authorization);
       try {
-        return query.taxYear === 2026
+        return usesServerEur(query.taxYear)
           ? await getServerEurReport(requireDatabase(app), session.scope, query)
           : await repositoryFor(app).getEurReport(session.scope, query);
       } catch (error) {
@@ -1225,7 +1228,7 @@ export const registerProAccountingRoutes = (app: FastifyInstance, options: ProAc
     query: reportSnapshotQuery,
     async handler({ request, query }) {
       const session = await requireProSession(app, request.headers.authorization);
-      if (query.reportType === 'eur' && query.taxYear === 2026) return listServerEurSnapshots(requireDatabase(app), session.scope, 2026);
+      if (query.reportType === 'eur' && usesServerEur(query.taxYear)) return listServerEurSnapshots(requireDatabase(app), session.scope, query.taxYear);
       return repositoryFor(app).listReportSnapshots(session.scope, query.reportType);
     },
   });
@@ -1248,8 +1251,8 @@ export const registerProAccountingRoutes = (app: FastifyInstance, options: ProAc
     body: reportSnapshotBody,
     async handler({ request, body }) {
       const session = await requireMutationSession(app, request.headers.authorization);
-      if (body.reportType === 'eur' && body.taxYear === 2026) {
-        const payload = await getServerEurReport(requireDatabase(app), session.scope, { taxYear: 2026, from: body.from, to: body.to });
+      if (body.reportType === 'eur' && usesServerEur(body.taxYear)) {
+        const payload = await getServerEurReport(requireDatabase(app), session.scope, { taxYear: body.taxYear, from: body.from, to: body.to });
         return freezeServerEurSnapshot(requireDatabase(app), session.scope, payload, mutationFor(session, body.reason));
       }
       const args = body.reportType === 'eur'
